@@ -479,8 +479,6 @@ fn letters_only(text: &str) -> String {
         .collect()
 }
 
-const COLOR_DEFINITION: &str = "color = #(define-music-function (color) (string?) #{\n        \\once \\override NoteHead.color = #(x11-color color)\n        \\once \\override Stem.color = #(x11-color color)\n        \\once \\override Rest.color = #(x11-color color)\n        \\once \\override Beam.color = #(x11-color color)\n     #})\n    ";
-const BOOK_HEADER: &str = "\\include \"lilypond-book-preamble.ly\"\n    ";
 
 // ------------------------------------------------------------ translator
 
@@ -498,6 +496,13 @@ struct Converter<'a> {
     /// The number given to the next stream with no id of its own, where
     /// music21 writes the address of the object.
     unnamed: usize,
+    suppress_measure_metadata: bool,
+    ignore_page_layout: bool,
+    rest_direction_overrides: Vec<(FloatType, &'static str)>,
+    rest_position_overrides: Vec<(FloatType, i32)>,
+    split_rest_position: Option<i32>,
+    staff_lowest_line: i32,
+    measure_clefs: Vec<(FloatType, i32)>,
 }
 
 /// The id music21 writes for a stream: its own, or one made for it.
@@ -515,6 +520,12 @@ fn is_part(stream: &Stream) -> bool {
     matches!(stream.kind(), StreamKind::Part | StreamKind::PartStaff)
 }
 
+fn measure_metadata(element: &StreamElement) -> bool {
+    matches!(element, StreamElement::Clef(_) | StreamElement::KeySignature(_) |
+        StreamElement::Key(_) | StreamElement::TimeSignature(_) |
+        StreamElement::MetronomeMark(_) | StreamElement::Layout(_))
+}
+
 impl<'a> Converter<'a> {
     fn new() -> Self {
         let mut tree = Tree::default();
@@ -530,6 +541,13 @@ impl<'a> Converter<'a> {
             in_word: false,
             meter: None,
             unnamed: 0,
+            suppress_measure_metadata: false,
+            ignore_page_layout: false,
+            rest_direction_overrides: Vec::new(),
+            rest_position_overrides: Vec::new(),
+            split_rest_position: None,
+            staff_lowest_line: 31,
+            measure_clefs: Vec::new(),
         }
     }
 
@@ -561,13 +579,11 @@ impl<'a> Converter<'a> {
             "\\version {}",
             quote(&format!("{}.{}", options.version.0, options.version.1))
         ));
-        let book = self.embedded(BOOK_HEADER);
-        let colors = self.embedded(COLOR_DEFINITION);
         let header = self.tree.add(Kind::Header { body: None });
         let score_block = self.score_block(score)?;
         let output = self.tree.add(Kind::OutputDef);
         let layout = self.tree.add(Kind::Layout);
-        let contents: Vec<Item> = [version, book, colors, header, score_block, output, layout]
+        let contents: Vec<Item> = [version, header, score_block, output, layout]
             .into_iter()
             .map(Item::Node)
             .collect();
@@ -647,7 +663,7 @@ impl<'a> Converter<'a> {
             })
             .collect();
         if parts.is_empty() {
-            let prefix = self.prefix_from_stream(score, None, None, false)?;
+            let prefix = self.prefix_from_stream(score, None, None, false, None)?;
             if let Kind::Composite { prefix: held, .. } = &mut self.tree.nodes[composite].kind {
                 *held = Some(prefix);
             }
@@ -686,7 +702,7 @@ impl<'a> Converter<'a> {
         self.new_context(list);
         let mut composites = Vec::new();
         for part in parts {
-            composites.push(self.prefix_from_stream(part, None, None, false)?);
+            composites.push(self.prefix_from_stream(part, None, None, false, None)?);
         }
         self.restore_context();
         for composite in &composites {
@@ -705,7 +721,9 @@ impl<'a> Converter<'a> {
         context_type: Option<&str>,
         kind: Option<&'static str>,
         start_staff: bool,
+        voice_style: Option<&str>,
     ) -> Result<usize> {
+        if is_part(stream) { self.staff_lowest_line = 31; self.measure_clefs.clear(); }
         let id_text = stream_id(stream, &mut self.unnamed);
         let (context, id) = match context_type {
             Some(context) => (
@@ -715,6 +733,9 @@ impl<'a> Converter<'a> {
             None if is_part(stream) => (
                 "Staff".to_string(),
                 Some(self.tree.add(Kind::OptionalId(letters_only(&id_text)))),
+            ),
+            None if stream.kind() == StreamKind::Voice && stream.id().is_some() => (
+                "Voice".to_string(), Some(self.tree.add(Kind::OptionalId(string_literal(&format!("ossia-voice-{}", id_text))))),
             ),
             None => ("Voice".to_string(), None),
         };
@@ -728,6 +749,13 @@ impl<'a> Converter<'a> {
         }
         let lyrics = self.new_lyrics(stream, &letters_only(&id_text));
         let sequential = self.sequential_from_stream(stream, start_staff)?;
+        if let Some(style) = voice_style {
+            let list = match self.tree.nodes[sequential].kind {
+                Kind::Sequential { list, .. } => list,
+                _ => unreachable!(),
+            };
+            self.tree.contents_mut(list)?.insert(0, Item::Text(format!("{style} ")));
+        }
         let grouped = self.tree.add(Kind::Grouped {
             simultaneous: None,
             sequential: Some(sequential),
@@ -744,7 +772,7 @@ impl<'a> Converter<'a> {
             })
         });
         Ok(self.tree.add(Kind::Prefix {
-            kind: kind.unwrap_or("new"),
+            kind: kind.unwrap_or(if stream.kind() == StreamKind::Voice && stream.id().is_some() { "context" } else { "new" }),
             context,
             id,
             modification,
@@ -835,6 +863,18 @@ impl<'a> Converter<'a> {
                 end += 1;
             }
             let group = &events[start..end];
+            self.split_rest_position = None;
+            if stream.kind() == StreamKind::Voice && group.iter().any(|event| matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden())) {
+                self.split_rest_position = self.rest_position_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).map(|(_, pos)| *pos);
+                if let Some((_, position)) = self.rest_position_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).copied() {
+                    let command = self.embedded(format!("\\once \\override Rest.staff-position = #{position}"));
+                    self.append_to_context(command)?;
+                }
+                if let Some((_, direction)) = self.rest_direction_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).copied() {
+                    let command = self.embedded(format!("\\once \\override Rest.direction = #{direction}"));
+                    self.append_to_context(command)?;
+                }
+            }
             if group.len() == 1 {
                 self.append_element(group[0].element())?;
             } else {
@@ -864,8 +904,86 @@ impl<'a> Converter<'a> {
                     }
                     self.tree.set_parent(simultaneous, grouped);
                     let mut composites = Vec::new();
-                    for voice in voices {
-                        composites.push(self.prefix_from_stream(voice, None, None, false)?);
+                    let single = voices.len() == 1;
+                    // Choose each rest against the sounding pitches and other
+                    // rests at this time, relative to the active clef. Keep a
+                    // deterministic distance from noteheads and rest glyphs.
+                    let mut positions: Vec<Vec<(FloatType, i32)>> = vec![Vec::new(); voices.len()];
+                    if voices.len() >= 3 {
+                        let mut used: Vec<(FloatType, FloatType, i32, i32)> = Vec::new();
+                        for (index, voice) in voices.iter().enumerate() {
+                            for event in voice.events() {
+                                if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden()) { continue; }
+                                let at = event.offset();
+                                let end = at + event.element().quarter_length();
+                                let height = match event.element() {
+                                    StreamElement::Rest(rest) => match rest.duration().type_and_dots().map(|(kind, _)| kind) {
+                                        Some(crate::duration::DurationType::Whole | crate::duration::DurationType::Half) => 2,
+                                        Some(crate::duration::DurationType::ThirtySecond) => 12,
+                                        Some(crate::duration::DurationType::SixtyFourth) => 14,
+                                        Some(crate::duration::DurationType::HundredTwentyEighth) => 16,
+                                        Some(crate::duration::DurationType::TwoHundredFiftySixth | crate::duration::DurationType::FiveHundredTwelfth | crate::duration::DurationType::TenTwentyFourth | crate::duration::DurationType::TwentyFortyEighth) => 20,
+                                        _ => 8,
+                                    },
+                                    _ => 8,
+                                };
+                                let lowest = self.measure_clefs.iter().filter(|(time, _)| *time <= at + 1e-9).map(|(_, line)| *line).last().unwrap_or(self.staff_lowest_line);
+                                let mut obstacles = Vec::new();
+                                for other in &voices {
+                                    for item in other.events() {
+                                        if item.offset() > at + 1e-9 || item.offset() + item.element().quarter_length() <= at + 1e-9 { continue; }
+                                        match item.element() {
+                                            StreamElement::Note(n) => obstacles.push(n.pitch().diatonic_note_number() as i32 - lowest - 4),
+                                            StreamElement::Chord(chord) => obstacles.extend(chord.notes().iter().map(|n| n.pitch().diatonic_note_number() as i32 - lowest - 4)),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                let occupied: Vec<(i32,i32)> = used.iter().filter(|(start, stop, _, _)| *start < end - 1e-9 && *stop > at + 1e-9).map(|(_, _, p, h)| (*p, *h)).collect();
+                                let preferred = if index % 2 == 0 { 4 } else { -4 };
+                                let mut candidates: Vec<i32> = (-128i32..=128).step_by(2).filter(|pos| obstacles.iter().all(|n| (*pos-*n).abs() >= height + 2) && occupied.iter().all(|(r,h)| (*pos-*r).abs() >= height.max(*h) + 2)).collect();
+                                candidates.sort_by_key(|pos| ((pos-preferred).abs() + (pos.abs()-4).max(0), pos.abs(), *pos));
+                                let position = candidates.first().copied().ok_or_else(|| lily_error("cannot find safe rest position in experimental range"))?;
+                                used.push((at, end, position, height));
+                                positions[index].push((at, position));
+                            }
+                        }
+                    }
+                    // LilyPond's rest-only collision handler needs at least one
+                    // rest in each direction, even for separately positioned rests.
+                    let mut rest_changes: Vec<Vec<(FloatType, &'static str)>> = vec![Vec::new(); voices.len()];
+                    for (index, voice) in voices.iter().enumerate() {
+                        for event in voice.events() {
+                            if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden()) { continue; }
+                            let at = event.offset();
+                            let mut rest_indices = Vec::new();
+                            let mut has_other = false;
+                            for (other_index, other) in voices.iter().enumerate() {
+                                for candidate in other.events().iter().filter(|candidate| (candidate.offset() - at).abs() < 1e-9) {
+                                    match candidate.element() {
+                                        StreamElement::Rest(rest) if !rest.hidden() => rest_indices.push(other_index),
+                                        StreamElement::Rest(_) => {},
+                                        other if other.duration().is_some() => has_other = true,
+                                        _ => {},
+                                    }
+                                }
+                            }
+                            if !has_other && rest_indices.len() > 1 && rest_indices.last() == Some(&index)
+                                && rest_indices.iter().all(|other| other % 2 == index % 2) {
+                                rest_changes[index].push((at, if index % 2 == 0 { "DOWN" } else { "UP" }));
+                            }
+                        }
+                    }
+                    for (index, voice) in voices.into_iter().enumerate() {
+                        let style = if single { "\\oneVoice \\revert Rest.staff-position \\revert NoteColumn.horizontal-shift".to_string() }
+                            else if index < 4 { format!("{} \\revert Rest.staff-position", ["\\voiceOne", "\\voiceTwo", "\\voiceThree", "\\voiceFour"][index]) }
+                            else { format!("{} \\revert Rest.staff-position \\override NoteColumn.horizontal-shift = #{}", if index % 2 == 0 { "\\voiceOne" } else { "\\voiceTwo" }, index / 2) };
+                        let saved = std::mem::replace(&mut self.rest_direction_overrides, std::mem::take(&mut rest_changes[index]));
+                        let saved_pos = std::mem::replace(&mut self.rest_position_overrides, std::mem::take(&mut positions[index]));
+                        let composite = self.prefix_from_stream(voice, None, None, false, Some(&style));
+                        self.rest_direction_overrides = saved;
+                        self.rest_position_overrides = saved_pos;
+                        composites.push(composite?);
                     }
                     for composite in &composites {
                         self.tree.adopt(list, *composite);
@@ -889,11 +1007,18 @@ impl<'a> Converter<'a> {
 
     /// `appendM21ObjectToContext`.
     fn append_element(&mut self, element: &'a StreamElement) -> Result<()> {
+        if self.suppress_measure_metadata && measure_metadata(element) { return Ok(()); }
         if !matches!(element, StreamElement::Stream(_))
             && let Some(duration) = element.duration()
             && duration.is_complex()
         {
-            for (_, piece) in crate::makenotation::element_at_durations(element, duration)? {
+            for (index, (_, piece)) in crate::makenotation::element_at_durations(element, duration)?.into_iter().enumerate() {
+                if index > 0 && matches!(element, StreamElement::Rest(_)) {
+                    if let Some(position) = self.split_rest_position {
+                        let command = self.embedded(format!("\\once \\override Rest.staff-position = #{position}"));
+                        self.append_to_context(command)?;
+                    }
+                }
                 self.append_owned(piece)?;
             }
             return Ok(());
@@ -906,11 +1031,41 @@ impl<'a> Converter<'a> {
                 if let Some(pad) = self.padding(measure)? {
                     self.append_to_context(pad)?;
                 }
+                self.measure_clefs = measure.events().iter().filter_map(|event| match event.element() {
+                    StreamElement::Clef(clef) => clef.lowest_line().map(|line| (event.offset(), line as i32)),
+                    _ => None,
+                }).collect();
+                let begin = self.embedded("<< { ");
+                self.append_to_context(begin)?;
+                self.suppress_measure_metadata = true;
                 self.append_stream(measure)?;
+                self.suppress_measure_metadata = false;
+                let next = self.embedded("} \\new Voice { ");
+                self.append_to_context(next)?;
+                let mut at = 0.0;
+                for event in measure.events() {
+                    if !measure_metadata(event.element()) { continue; }
+                    let gap = event.offset() - at;
+                    if gap > 1e-9 {
+                        use crate::common::numbertools::{op_frac, OffsetQL};
+                        let (n, d) = match op_frac(gap)? {
+                            OffsetQL::Fraction { numerator, denominator } => (numerator, denominator * 4),
+                            OffsetQL::Float(value) => ((value * 65536.0).round() as i64, 262144),
+                        };
+                        let skip = self.embedded(format!("s1*{n}/{d} "));
+                        self.append_to_context(skip)?;
+                    }
+                    at = event.offset();
+                    self.append_element(event.element())?;
+                }
+                let end = self.embedded("} >> ");
+                self.append_to_context(end)?;
+                if let Some((_, line)) = self.measure_clefs.last() { self.staff_lowest_line = *line; }
                 self.current_measure = Some(measure);
             }
             StreamElement::Stream(inner) => {
-                let prefix = self.prefix_from_stream(inner, None, None, false)?;
+                let style = (inner.kind() == StreamKind::Voice).then_some("\\oneVoice \\revert Rest.staff-position");
+                let prefix = self.prefix_from_stream(inner, None, None, false, style)?;
                 self.append_to_context(prefix)?;
             }
             other => self.append_owned(other.clone())?,
@@ -952,11 +1107,11 @@ impl<'a> Converter<'a> {
                     self.append_to_context(scheme)?;
                 }
             }
-            StreamElement::Layout(crate::layout::Layout::System(_)) => {
+            StreamElement::Layout(crate::layout::Layout::System(_)) if !self.ignore_page_layout => {
                 let scheme = self.embedded("\\break");
                 self.append_to_context(scheme)?;
             }
-            StreamElement::Layout(crate::layout::Layout::Page(_)) => {
+            StreamElement::Layout(crate::layout::Layout::Page(_)) if !self.ignore_page_layout => {
                 let scheme = self.embedded("\\pageBreak");
                 self.append_to_context(scheme)?;
             }
@@ -1125,18 +1280,26 @@ impl<'a> Converter<'a> {
         self.tuplet_start(duration)?;
         self.beam_code(chord.beams())?;
         self.stem_code(chord.stem_direction())?;
-        // `lySimpleMusicFromChord`.
-        self.beam_code(chord.beams())?;
-        self.stem_code(chord.stem_direction())?;
         let mut elements = Vec::new();
         for note in chord.notes() {
             let mut parts = vec![Item::Node(self.pitch_node(note.pitch())?)];
             parts.extend(accidental_marks(note.pitch()));
+            if note.tie().is_some_and(|tie| tie.tie_type() != TieType::Stop) {
+                parts.push(Item::Text("~".to_string()));
+            }
             elements.push(self.tree.add(Kind::ChordBodyElement { parts }));
         }
         let body = self.tree.add(Kind::ChordBody { elements });
         let length = self.duration_node(&element_duration(duration))?;
-        let post = post_events(chord.tie().map(|tie| tie.tie_type()), chord.expressions());
+        let mut post = Vec::new();
+        if let Some(first) = chord.beams().beams().first() {
+            match first.beam_type().map_or("", |kind| kind.as_str()) {
+                "start" => post.push("[".to_string()),
+                "stop" => post.push("]".to_string()),
+                _ => {}
+            }
+        }
+        post.extend(post_events(None, chord.expressions()));
         let note_chord = self.tree.add(Kind::NoteChordElement {
             body,
             duration: length,
@@ -1504,6 +1667,15 @@ fn is_not_rest(element: &StreamElement) -> bool {
 /// A note of no length, or of one longer than a longa or no note value
 /// writes, or a pickup longer than its bar, which music21 refuses.
 pub fn to_lilypond(stream: &Stream, options: &LilyOptions) -> Result<String> {
+    to_lilypond_with_layout(stream, options, false)
+}
+
+/// Write LilyPond while optionally discarding imported page and system breaks.
+///
+/// # Errors
+///
+/// Returns an error when a duration or musical structure cannot be written.
+pub fn to_lilypond_with_layout(stream: &Stream, options: &LilyOptions, ignore_page_layout: bool) -> Result<String> {
     let wrapped;
     let score = if stream.kind() == StreamKind::Score {
         stream
@@ -1520,6 +1692,7 @@ pub fn to_lilypond(stream: &Stream, options: &LilyOptions) -> Result<String> {
         &wrapped
     };
     let mut converter = Converter::new();
+    converter.ignore_page_layout = ignore_page_layout;
     converter.load_score(score, options)?;
     let written = converter.tree.str_of(converter.top);
     Ok(collapse_blank_lines(&written).trim().to_string())

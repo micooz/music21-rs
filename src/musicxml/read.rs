@@ -1433,7 +1433,7 @@ impl<'a, 'x> PartParser<'a, 'x> {
                     duration.type_and_dots(),
                     Some((DurationType::Whole | DurationType::Breve, 0))
                 ) && duration.tuplets().is_empty();
-                if marked_full || (duration.quarter_length() != bar_length && whole) {
+                if (marked_full && !(measure.hidden && duration.quarter_length() > 0.0 && duration.quarter_length() < bar_length)) || (!measure.hidden && duration.quarter_length() != bar_length && whole) {
                     rest.set_duration(Duration::new(bar_length)?);
                     rest.set_full_measure(crate::rest::FullMeasure::Yes);
                 }
@@ -1598,14 +1598,6 @@ impl<'a, 'x> PartParser<'a, 'x> {
                 }
                 // music21's `flattenUnnecessaryVoices`.
                 copy.voices.retain(|voice| !voice.items.is_empty());
-                if copy.voices.len() == 1 {
-                    let voice = copy.voices.remove(0);
-                    for mut item in sorted(voice.items) {
-                        item.seq = seq;
-                        seq += 1;
-                        copy.items.push(item);
-                    }
-                }
                 measures.push(copy);
             }
             let id = format!("{}-Staff{key}", self.id);
@@ -1868,7 +1860,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
     /// voice holds a voice for each.
     fn voice_information(&mut self) {
         let ids = voice_ids(self.element);
-        if ids.len() > 1 {
+        if !ids.is_empty() {
             self.measure.voices = ids
                 .into_iter()
                 .map(|id| VoiceIr {
@@ -2339,8 +2331,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
                 chord.set_duration(duration);
             }
             chord.set_beams(beams);
-            // A chord reads its stem off its first note where it has none.
-            let _ = stem;
+            chord.set_stem_direction(stem);
             *chord.articulations_mut() = articulations;
             *chord.expressions_mut() = expressions;
             chord.into()
