@@ -171,7 +171,9 @@ fn the_crate_writes_scores_as_lilypond_as_music21_does() {
                 }
                 Err(error) => {
                     let known_overlap = OVERLAPPING_SLURS.contains(&name.as_str())
-                        && error.to_string().contains("overlapping slurs on one note are not supported");
+                        && error
+                            .to_string()
+                            .contains("overlapping slurs on one note are not supported");
                     if known_overlap {
                         println!("{name}: overlapping slurs are not supported");
                     } else if their_error.is_empty() {
