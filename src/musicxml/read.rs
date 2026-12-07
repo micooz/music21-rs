@@ -2967,8 +2967,22 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
                 }
             }
             "wedge" | "bracket" | "dashes" | "octave-shift" | "pedal" => {
+                let sustain_stop = specific.tag == "pedal" && specific.get("type") == Some("stop")
+                    && self.part.importer.state.spanners.iter().find(|s| {
+                        s.kind == SpannerKind::PedalMark && !s.complete && s.id_local.as_deref() == specific.get("number")
+                    }).is_some_and(|s| s.pedal.pedal_type == Some(PedalType::Sustain));
                 // music21 warns and carries on when one cannot be read.
                 if let Ok(made) = self.direction_spanners(specific, staff, total) {
+                    if specific.tag == "pedal" {
+                        let kind = match specific.get("type") {
+                            Some("start") => Some(PedalObjectKind::Start),
+                            Some("stop") if sustain_stop => Some(PedalObjectKind::Stop),
+                            _ => None,
+                        };
+                        if let Some(kind) = kind {
+                            self.insert(total, staff, PedalObject::new(kind));
+                        }
+                    }
                     for index in made {
                         let building = &mut self.part.importer.state.spanners[index];
                         if let Some(placement) = placement_of(specific) {
@@ -5095,7 +5109,11 @@ mod tests {
         assert!(
             read.leaves()
                 .iter()
-                .all(|(_, element)| !matches!(element, StreamElement::PedalObject(_)))
+                .filter_map(|(_, element)| match element {
+                    StreamElement::PedalObject(object) => Some(object.kind()),
+                    _ => None,
+                })
+                .all(|kind| matches!(kind, PedalObjectKind::Start | PedalObjectKind::Stop))
         );
         // The line resumes where the pedal mark stands, the start of the
         // part, a quarter before the note it goes down on.
@@ -5104,6 +5122,16 @@ mod tests {
             "<pedal line=\"yes\" type=\"resume\" />\n        </direction-type>\n        \
              <offset sound=\"yes\">-10080</offset>"
         ));
+    }
+
+    #[test]
+    fn sustain_directions_keep_offsets_between_notes() {
+        let score = from_musicxml(include_str!("fixtures/pedal-offset.musicxml")).unwrap();
+        let marks: Vec<_> = score.leaves().into_iter().filter_map(|(offset, element)| match element {
+            StreamElement::PedalObject(object) if matches!(object.kind(), PedalObjectKind::Start | PedalObjectKind::Stop) => Some((offset, object.kind())),
+            _ => None,
+        }).collect();
+        assert_eq!(marks, [(0.5, PedalObjectKind::Start), (1.5, PedalObjectKind::Stop)]);
     }
 
     #[test]

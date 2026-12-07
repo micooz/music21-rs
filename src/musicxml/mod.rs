@@ -2284,6 +2284,7 @@ impl<'a, 'b> MeasureExporter<'a, 'b> {
             _ => "sustain",
         };
         let types: &[&str] = match object.kind() {
+            PedalObjectKind::Start | PedalObjectKind::Stop => return,
             PedalObjectKind::Bounce => match pedal.form {
                 Some(PedalForm::Line | PedalForm::SymbolLine) => &["change"],
                 Some(PedalForm::SymbolAlt) => &[down],

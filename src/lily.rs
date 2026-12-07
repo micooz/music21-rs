@@ -19,7 +19,7 @@
 //! # Ok::<(), music21::Error>(())
 //! ```
 
-use crate::bar::BarlineType;
+use crate::bar::{BarlineType, RepeatDirection};
 use crate::chord::Chord;
 use crate::clef::Clef;
 use crate::defaults::FloatType;
@@ -35,6 +35,7 @@ use crate::pitch::Pitch;
 use crate::rest::Rest;
 use crate::stream::{Stream, StreamElement, StreamKind};
 use crate::tempo::MetronomeMark;
+use std::collections::HashMap;
 
 /// How a LilyPond file is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -503,6 +504,16 @@ struct Converter<'a> {
     split_rest_position: Option<i32>,
     staff_lowest_line: i32,
     measure_clefs: Vec<(FloatType, i32)>,
+    marks: HashMap<usize, SpanMarks>,
+    repeat_starts: HashMap<usize, u32>,
+    measure_dynamics: Vec<(FloatType, String)>,
+}
+
+#[derive(Clone, Default)]
+struct SpanMarks {
+    slur_start: bool,
+    slur_stop: bool,
+    pedal_bounce: bool,
 }
 
 /// The id music21 writes for a stream: its own, or one made for it.
@@ -526,7 +537,72 @@ fn measure_metadata(element: &StreamElement) -> bool {
         StreamElement::MetronomeMark(_) | StreamElement::Layout(_))
 }
 
+fn dynamic_command(value: &str) -> Option<&str> {
+    matches!(value, "ppppp" | "pppp" | "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff" | "ffff" | "fffff" | "sf" | "sfz" | "sffz" | "fp" | "rfz").then_some(value)
+}
+
 impl<'a> Converter<'a> {
+    fn prepare_spanners(&mut self, stream: &'a Stream) -> Result<()> {
+        let leaves = stream.leaves();
+        for span in stream.spanners() {
+            use crate::spanner::{PedalObjectKind, PedalType, SpannerKind};
+            if span.kind() == SpannerKind::PedalMark && span.pedal().is_some_and(|pedal| pedal.pedal_type == Some(PedalType::Sustain)) {
+                for position in span.spanned().iter().flatten() {
+                    if let Some((_, element @ StreamElement::PedalObject(mark))) = leaves.get(*position).copied() {
+                        if mark.kind() == PedalObjectKind::Bounce {
+                            self.marks.entry(element as *const StreamElement as usize).or_default().pedal_bounce = true;
+                        }
+                    }
+                }
+            }
+            if span.kind() != SpannerKind::Slur {
+                continue;
+            }
+            let Some(first) = span.spanned().first().and_then(|i| *i).and_then(|i| leaves.get(i)) else { continue };
+            let Some(last) = span.spanned().last().and_then(|i| *i).and_then(|i| leaves.get(i)) else { continue };
+            let first = first.1 as *const StreamElement as usize;
+            let last = last.1 as *const StreamElement as usize;
+            let first_marks = self.marks.entry(first).or_default();
+            if first_marks.slur_start { return Err(lily_error("overlapping slurs on one note are not supported")); }
+            first_marks.slur_start = true;
+            let last_marks = self.marks.entry(last).or_default();
+            if last_marks.slur_stop { return Err(lily_error("overlapping slurs on one note are not supported")); }
+            last_marks.slur_stop = true;
+        }
+        for event in stream.events() {
+            if let StreamElement::Stream(inner) = event.element() {
+                self.prepare_spanners(inner)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_repeats(&mut self, stream: &'a Stream) -> Result<()> {
+        let measures: Vec<&Stream> = stream.events().iter().filter_map(|event| match event.element() {
+            StreamElement::Stream(inner) if inner.kind() == StreamKind::Measure => Some(&**inner),
+            _ => None,
+        }).collect();
+        let mut starts = Vec::new();
+        let mut implicit = 0;
+        for (index, measure) in measures.iter().enumerate() {
+            if measure.left_barline().and_then(|b| b.repeat_direction()) == Some(RepeatDirection::Start) {
+                starts.push(index);
+            }
+            if let Some(bar) = measure.right_barline().filter(|b| b.repeat_direction() == Some(RepeatDirection::End)) {
+                let start = starts.pop().unwrap_or(implicit);
+                self.repeat_starts.insert(measures[start] as *const Stream as usize, bar.repeat_times().unwrap_or(2));
+                implicit = index + 1;
+            }
+        }
+        if !starts.is_empty() { return Err(lily_error("repeat start has no end")); }
+        for event in stream.events() {
+            if let StreamElement::Stream(inner) = event.element() {
+                self.prepare_repeats(inner)?;
+            }
+        }
+        Ok(())
+    }
+
     fn new() -> Self {
         let mut tree = Tree::default();
         let top = tree.add(Kind::Top {
@@ -548,6 +624,9 @@ impl<'a> Converter<'a> {
             split_rest_position: None,
             staff_lowest_line: 31,
             measure_clefs: Vec::new(),
+            marks: HashMap::new(),
+            repeat_starts: HashMap::new(),
+            measure_dynamics: Vec::new(),
         }
     }
 
@@ -575,6 +654,8 @@ impl<'a> Converter<'a> {
 
     /// `loadObjectFromScore`.
     fn load_score(&mut self, score: &'a Stream, options: &LilyOptions) -> Result<()> {
+        self.prepare_spanners(score)?;
+        self.prepare_repeats(score)?;
         let version = self.embedded(format!(
             "\\version {}",
             quote(&format!("{}.{}", options.version.0, options.version.1))
@@ -856,6 +937,7 @@ impl<'a> Converter<'a> {
     fn append_stream(&mut self, stream: &'a Stream) -> Result<()> {
         let events = stream.events();
         let mut start = 0;
+        let mut dynamic_index = 0;
         while start < events.len() {
             let offset = events[start].offset();
             let mut end = start + 1;
@@ -863,6 +945,16 @@ impl<'a> Converter<'a> {
                 end += 1;
             }
             let group = &events[start..end];
+            if stream.kind() == StreamKind::Voice || (stream.kind() == StreamKind::Measure && group.iter().any(|event| matches!(event.element(), StreamElement::Note(_) | StreamElement::Chord(_) | StreamElement::Rest(_)))) {
+                while let Some((at, value)) = self.measure_dynamics.get(dynamic_index) {
+                    if *at > offset + 1e-9 { break; }
+                    if let Some(value) = dynamic_command(value) {
+                        let command = self.embedded(format!("\\once \\omit DynamicText <>\\{value} "));
+                        self.append_to_context(command)?;
+                    }
+                    dynamic_index += 1;
+                }
+            }
             self.split_rest_position = None;
             if stream.kind() == StreamKind::Voice && group.iter().any(|event| matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden())) {
                 self.split_rest_position = self.rest_position_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).map(|(_, pos)| *pos);
@@ -876,7 +968,9 @@ impl<'a> Converter<'a> {
                 }
             }
             if group.len() == 1 {
-                self.append_element(group[0].element())?;
+                if !(stream.kind() == StreamKind::Measure && matches!(group[0].element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_))) {
+                    self.append_element(group[0].element())?;
+                }
             } else {
                 let voices: Vec<&'a Stream> = group
                     .iter()
@@ -995,6 +1089,7 @@ impl<'a> Converter<'a> {
                 }
                 for event in group {
                     if !matches!(event.element(), StreamElement::Stream(inner) if inner.kind() == StreamKind::Voice)
+                        && !(stream.kind() == StreamKind::Measure && matches!(event.element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_)))
                     {
                         self.append_element(event.element())?;
                     }
@@ -1008,6 +1103,11 @@ impl<'a> Converter<'a> {
     /// `appendM21ObjectToContext`.
     fn append_element(&mut self, element: &'a StreamElement) -> Result<()> {
         if self.suppress_measure_metadata && measure_metadata(element) { return Ok(()); }
+        let marks = self.marks.get(&(element as *const StreamElement as usize)).cloned().unwrap_or_default();
+        if marks.pedal_bounce {
+            let mark = self.embedded("<>\\sustainOff <>\\sustainOn ");
+            self.append_to_context(mark)?;
+        }
         if !matches!(element, StreamElement::Stream(_))
             && let Some(duration) = element.duration()
             && duration.is_complex()
@@ -1020,13 +1120,21 @@ impl<'a> Converter<'a> {
                     }
                 }
                 self.append_owned(piece)?;
+                if index == 0 && marks.slur_start {
+                    let mark = self.embedded("( "); self.append_to_context(mark)?;
+                }
             }
+            if marks.slur_stop { let mark = self.embedded(") "); self.append_to_context(mark)?; }
             return Ok(());
         }
         match element {
             StreamElement::Stream(measure) if measure.kind() == StreamKind::Measure => {
                 if let Some(bar) = self.close_measure() {
                     self.append_to_context(bar)?;
+                }
+                if let Some(times) = self.repeat_starts.get(&(measure.as_ref() as *const Stream as usize)) {
+                    let mark = self.embedded(format!("\\repeat volta {times} {{ "));
+                    self.append_to_context(mark)?;
                 }
                 if let Some(pad) = self.padding(measure)? {
                     self.append_to_context(pad)?;
@@ -1035,6 +1143,11 @@ impl<'a> Converter<'a> {
                     StreamElement::Clef(clef) => clef.lowest_line().map(|line| (event.offset(), line as i32)),
                     _ => None,
                 }).collect();
+                self.measure_dynamics = measure.events().iter().filter_map(|event| match event.element() {
+                    StreamElement::Dynamic(dynamic) => Some((event.offset(), dynamic.value().to_string())),
+                    _ => None,
+                }).collect();
+                self.measure_dynamics.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let begin = self.embedded("<< { ");
                 self.append_to_context(begin)?;
                 self.suppress_measure_metadata = true;
@@ -1044,7 +1157,7 @@ impl<'a> Converter<'a> {
                 self.append_to_context(next)?;
                 let mut at = 0.0;
                 for event in measure.events() {
-                    if !measure_metadata(event.element()) { continue; }
+                    if !measure_metadata(event.element()) && !matches!(event.element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_)) { continue; }
                     let gap = event.offset() - at;
                     if gap > 1e-9 {
                         use crate::common::numbertools::{op_frac, OffsetQL};
@@ -1070,6 +1183,8 @@ impl<'a> Converter<'a> {
             }
             other => self.append_owned(other.clone())?,
         }
+        if marks.slur_start { let mark = self.embedded("( "); self.append_to_context(mark)?; }
+        if marks.slur_stop { let mark = self.embedded(") "); self.append_to_context(mark)?; }
         Ok(())
     }
 
@@ -1106,6 +1221,22 @@ impl<'a> Converter<'a> {
                     let scheme = self.embedded(scheme);
                     self.append_to_context(scheme)?;
                 }
+            }
+            StreamElement::Dynamic(mark) => {
+                if let Some(value) = dynamic_command(mark.value()) {
+                    let scheme = self.embedded(format!("<>\\{value} "));
+                    self.append_to_context(scheme)?;
+                }
+            }
+            StreamElement::PedalObject(mark) => {
+                use crate::spanner::PedalObjectKind;
+                let value = match mark.kind() {
+                    PedalObjectKind::Start => "<>\\sustainOn ",
+                    PedalObjectKind::Stop => "<>\\sustainOff ",
+                    PedalObjectKind::Bounce | PedalObjectKind::GapStart | PedalObjectKind::GapEnd => "",
+                };
+                let scheme = self.embedded(value);
+                self.append_to_context(scheme)?;
             }
             StreamElement::Layout(crate::layout::Layout::System(_)) if !self.ignore_page_layout => {
                 let scheme = self.embedded("\\break");
@@ -1239,7 +1370,8 @@ impl<'a> Converter<'a> {
                 _ => {}
             }
         }
-        let post = post_events(note.tie().map(|tie| tie.tie_type()), note.expressions());
+        let mut post = post_events(note.tie().map(|tie| tie.tie_type()), note.expressions());
+        if note.articulations().iter().any(|mark| mark.is_a("Staccato")) { post.push("\\staccato".to_string()); }
         self.push_simple(parts, post)?;
         self.tuplet_stop(duration);
         Ok(())
@@ -1300,6 +1432,7 @@ impl<'a> Converter<'a> {
             }
         }
         post.extend(post_events(None, chord.expressions()));
+        if chord.articulations().iter().any(|mark| mark.is_a("Staccato")) { post.push("\\staccato".to_string()); }
         let note_chord = self.tree.add(Kind::NoteChordElement {
             body,
             duration: length,
@@ -1335,6 +1468,7 @@ impl<'a> Converter<'a> {
     fn close_measure(&mut self) -> Option<usize> {
         let measure = self.current_measure.take()?;
         let mut bar = match measure.right_barline() {
+            Some(barline) if barline.repeat_direction() == Some(RepeatDirection::End) => "} ".to_string(),
             None => format!("\\bar {}", quote("|")),
             Some(barline) => format!("\\bar {}", quote(barline_sign(barline.bar_type()))),
         };
@@ -1814,5 +1948,22 @@ mod tests {
         line.push(crate::Note::from_name("D4").unwrap());
         let text = to_lilypond(&line, &LilyOptions::default()).unwrap();
         assert!(text.contains("\\key d \\dorian"), "{text}");
+    }
+
+    #[cfg(feature = "musicxml")]
+    #[test]
+    fn musicxml_expression_marks_are_written_at_their_notes() {
+        let xml = include_str!("musicxml/fixtures/expressions.musicxml");
+        let score = crate::musicxml::from_musicxml(xml).unwrap();
+        let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
+        let at = |fragment: &str| text.find(fragment).unwrap_or_else(|| panic!("missing {fragment}: {text}"));
+        assert!(at("\\repeat volta 2") < at("g' 4"));
+        assert!(text.contains("\\sustainOn"));
+        assert!(at("g' 4") < at("\\staccato"));
+        assert!(at("\\staccato") < at("( "));
+        assert!(at("( ") < at("a' 4"));
+        assert!(at("a' 4") < at(") "));
+        assert!(text.contains("\\sustainOff"));
+        assert!(text.contains("<>\\p"));
     }
 }
