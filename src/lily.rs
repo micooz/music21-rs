@@ -19,6 +19,8 @@
 //! # Ok::<(), music21::Error>(())
 //! ```
 
+mod beams;
+
 use crate::bar::{BarlineType, RepeatDirection};
 use crate::chord::Chord;
 use crate::clef::Clef;
@@ -508,6 +510,7 @@ struct Converter<'a> {
     measure_clefs: Vec<(FloatType, i32)>,
     marks: HashMap<usize, SpanMarks>,
     next_slur_id: usize,
+    beam_repairs: HashMap<usize, Beams>,
     repeat_starts: HashMap<usize, u32>,
     measure_dynamics: Vec<(FloatType, String)>,
 }
@@ -691,6 +694,7 @@ impl<'a> Converter<'a> {
             measure_clefs: Vec::new(),
             marks: HashMap::new(),
             next_slur_id: 0,
+            beam_repairs: HashMap::new(),
             repeat_starts: HashMap::new(),
             measure_dynamics: Vec::new(),
         }
@@ -720,6 +724,8 @@ impl<'a> Converter<'a> {
 
     /// `loadObjectFromScore`.
     fn load_score(&mut self, score: &'a Stream, options: &LilyOptions) -> Result<()> {
+        let (repairs, isolated) = beams::repairs(score);
+        self.beam_repairs = repairs;
         self.prepare_spanners(score)?;
         self.prepare_repeats(score)?;
         let version = self.embedded(format!(
@@ -738,10 +744,21 @@ impl<'a> Converter<'a> {
             });
         let output = self.tree.add(Kind::OutputDef { minimal_breaking });
         let layout = self.tree.add(Kind::Layout);
-        let contents: Vec<Item> = [version, header, score_block, output, layout]
-            .into_iter()
-            .map(Item::Node)
-            .collect();
+        let warning = (isolated > 0).then(|| self.embedded(format!(
+            "#(ly:warning \"music21-rs: omitted {isolated} isolated beam marks with no matching note\")"
+        )));
+        let contents: Vec<Item> = [
+            Some(version),
+            warning,
+            Some(header),
+            Some(score_block),
+            Some(output),
+            Some(layout),
+        ]
+        .into_iter()
+        .flatten()
+        .map(Item::Node)
+        .collect();
         if let Some(metadata) = score.metadata() {
             self.set_header(metadata, header);
         }
@@ -1483,7 +1500,20 @@ impl<'a> Converter<'a> {
                 let prefix = self.prefix_from_stream(inner, None, None, false, style)?;
                 self.append_to_context(prefix)?;
             }
-            other => self.append_owned(other.clone())?,
+            other => {
+                let mut written = other.clone();
+                if let Some(beams) = self
+                    .beam_repairs
+                    .get(&(element as *const StreamElement as usize))
+                {
+                    match &mut written {
+                        StreamElement::Note(note) => note.set_beams(beams.clone()),
+                        StreamElement::Chord(chord) => chord.set_beams(beams.clone()),
+                        _ => {}
+                    }
+                }
+                self.append_owned(written)?;
+            }
         }
         for id in &marks.slur_stops {
             let mark = self.embedded(format!("\\={id}) "));
