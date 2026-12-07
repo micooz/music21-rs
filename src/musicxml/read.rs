@@ -101,6 +101,15 @@ fn import_error(message: impl Into<String>) -> Error {
 /// # Ok::<(), music21::Error>(())
 /// ```
 pub fn from_musicxml(document: &str) -> Result<Stream> {
+    read_musicxml(document, false)
+}
+
+/// Reads MusicXML with explicit voices retained for LilyPond conversion.
+pub fn from_musicxml_for_lilypond(document: &str) -> Result<Stream> {
+    read_musicxml(document, true)
+}
+
+fn read_musicxml(document: &str, preserve_voices: bool) -> Result<Stream> {
     let root = Xml::parse(document)?;
     if root.tag != "score-partwise" {
         return Err(import_error(format!(
@@ -109,7 +118,15 @@ pub fn from_musicxml(document: &str) -> Result<Stream> {
         ))
         .of_kind(FormatErrorKind::Unsupported));
     }
-    score_of(&root)
+    if preserve_voices {
+        Importer {
+            preserve_voices,
+            ..Importer::default()
+        }
+        .score(&root)
+    } else {
+        score_of(&root)
+    }
 }
 
 /// A `<score-partwise>` already read as XML, read as a score.
@@ -735,6 +752,7 @@ pub(super) fn spanners_within(
 struct Importer {
     state: SpannerState,
     finale: bool,
+    preserve_voices: bool,
     /// The tuplets the first part starts inside, for a measure read on its
     /// own after others: music21's `PartParser.activeTuplets`.
     tuplets_before: Option<ActiveTuplets>,
@@ -1605,6 +1623,14 @@ impl<'a, 'x> PartParser<'a, 'x> {
                 }
                 // music21's `flattenUnnecessaryVoices`.
                 copy.voices.retain(|voice| !voice.items.is_empty());
+                if !self.importer.preserve_voices && copy.voices.len() == 1 {
+                    let voice = copy.voices.remove(0);
+                    for mut item in sorted(voice.items) {
+                        item.seq = seq;
+                        seq += 1;
+                        copy.items.push(item);
+                    }
+                }
                 measures.push(copy);
             }
             let id = format!("{}-Staff{key}", self.id);
@@ -1867,7 +1893,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
     /// voice holds a voice for each.
     fn voice_information(&mut self) {
         let ids = voice_ids(self.element);
-        if !ids.is_empty() {
+        if ids.len() > 1 || (self.part.importer.preserve_voices && !ids.is_empty()) {
             self.measure.voices = ids
                 .into_iter()
                 .map(|id| VoiceIr {
@@ -4806,6 +4832,18 @@ mod tests {
             .collect();
         assert_eq!(chords.len(), 1);
         assert_eq!(chords[0].notes().len(), 2);
+    }
+
+    #[test]
+    fn single_voice_is_preserved_only_for_lilypond() {
+        let xml = score(&format!(
+            "<measure number=\"1\"><attributes><divisions>1</divisions></attributes>{}</measure>",
+            NOTE.replace("<type>", "<voice>1</voice><type>")
+        ));
+        let ordinary = from_musicxml(&xml).unwrap();
+        let engraved = from_musicxml_for_lilypond(&xml).unwrap();
+        assert!(ordinary.parts()[0].measures()[0].voices().is_empty());
+        assert_eq!(engraved.parts()[0].measures()[0].voices().len(), 1);
     }
 
     #[test]

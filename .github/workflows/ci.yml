@@ -424,16 +424,17 @@ jobs:
       # ours not read as one, and a note drawn with music21's plain
       # `style.Style`. Unrun, they would go back.
       #
-      # The submodule's music21 and not PyPI's, as everywhere else here:
+      # The pinned music21 and not PyPI's, as everywhere else here:
       # the pin is a commit, and `fixture_freshness` holds every generated
       # file to it. Linux alone -- none of what this covers is platform's.
+      - name: Checkout reference sources for wheel tests
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/reference-sources
+
       - name: Install and test it beside music21
         shell: bash
         run: |
           set -euo pipefail
-          # Not shallow: the pin is a commit, and a shallow fetch need not
-          # carry one that is not its branch's tip.
-          git submodule update --init music21
           python -m pip install chardet joblib jsonpickle more_itertools numpy requests webcolors
           PYTHONPATH="$PWD/music21" python -m pytest python/tests harte/python/tests -q
 

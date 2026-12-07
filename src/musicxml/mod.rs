@@ -30,7 +30,7 @@ pub use partstaff::{
     join as join_staves, measure_number_comes_before, move_measure_contents,
     move_part_staff_contents, process_subsequent_part_staff, set_earliest_attributes_and_clefs,
 };
-pub use read::{from_musicxml, sound_tempo};
+pub use read::{from_musicxml, from_musicxml_for_lilypond, sound_tempo};
 
 use crate::articulations::Articulation;
 use crate::bar::{Barline, Ending, RepeatDirection};
