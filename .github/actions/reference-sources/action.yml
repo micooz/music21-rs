@@ -6,7 +6,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: float3/music21
-        ref: 640186c9d224b1dc7b369b37f81bf8757794971b
+        ref: 700cb30ba75726309cb4c07fdfab38532a5872d1
         path: music21
     - uses: actions/checkout@v7
       with:
