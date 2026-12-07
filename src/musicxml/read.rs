@@ -104,12 +104,12 @@ pub fn from_musicxml(document: &str) -> Result<Stream> {
     read_musicxml(document, false)
 }
 
-/// Reads MusicXML with explicit voices retained for LilyPond conversion.
+/// Reads MusicXML with engraving details retained for LilyPond conversion.
 pub fn from_musicxml_for_lilypond(document: &str) -> Result<Stream> {
     read_musicxml(document, true)
 }
 
-fn read_musicxml(document: &str, preserve_voices: bool) -> Result<Stream> {
+fn read_musicxml(document: &str, preserve_engraving: bool) -> Result<Stream> {
     let root = Xml::parse(document)?;
     if root.tag != "score-partwise" {
         return Err(import_error(format!(
@@ -118,9 +118,9 @@ fn read_musicxml(document: &str, preserve_voices: bool) -> Result<Stream> {
         ))
         .of_kind(FormatErrorKind::Unsupported));
     }
-    if preserve_voices {
+    if preserve_engraving {
         Importer {
-            preserve_voices,
+            preserve_engraving,
             ..Importer::default()
         }
         .score(&root)
@@ -752,7 +752,7 @@ pub(super) fn spanners_within(
 struct Importer {
     state: SpannerState,
     finale: bool,
-    preserve_voices: bool,
+    preserve_engraving: bool,
     /// The tuplets the first part starts inside, for a measure read on its
     /// own after others: music21's `PartParser.activeTuplets`.
     tuplets_before: Option<ActiveTuplets>,
@@ -1623,7 +1623,7 @@ impl<'a, 'x> PartParser<'a, 'x> {
                 }
                 // music21's `flattenUnnecessaryVoices`.
                 copy.voices.retain(|voice| !voice.items.is_empty());
-                if !self.importer.preserve_voices && copy.voices.len() == 1 {
+                if !self.importer.preserve_engraving && copy.voices.len() == 1 {
                     let voice = copy.voices.remove(0);
                     for mut item in sorted(voice.items) {
                         item.seq = seq;
@@ -1893,7 +1893,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
     /// voice holds a voice for each.
     fn voice_information(&mut self) {
         let ids = voice_ids(self.element);
-        if ids.len() > 1 || (self.part.importer.preserve_voices && !ids.is_empty()) {
+        if ids.len() > 1 || (self.part.importer.preserve_engraving && !ids.is_empty()) {
             self.measure.voices = ids
                 .into_iter()
                 .map(|id| VoiceIr {
@@ -2364,7 +2364,9 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
                 chord.set_duration(duration);
             }
             chord.set_beams(beams);
-            chord.set_stem_direction(stem);
+            if self.part.importer.preserve_engraving {
+                chord.set_stem_direction(stem);
+            }
             *chord.articulations_mut() = articulations;
             *chord.expressions_mut() = expressions;
             chord.into()
@@ -3016,7 +3018,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
                         .is_some_and(|s| s.pedal.pedal_type == Some(PedalType::Sustain));
                 // music21 warns and carries on when one cannot be read.
                 if let Ok(made) = self.direction_spanners(specific, staff, total) {
-                    if specific.tag == "pedal" {
+                    if self.part.importer.preserve_engraving && specific.tag == "pedal" {
                         let kind = match specific.get("type") {
                             Some("start") => Some(PedalBoundary::Start),
                             Some("stop") if sustain_stop => Some(PedalBoundary::Stop),
@@ -5182,7 +5184,15 @@ mod tests {
 
     #[test]
     fn sustain_directions_keep_offsets_between_notes() {
-        let score = from_musicxml(include_str!("fixtures/pedal-offset.musicxml")).unwrap();
+        let xml = include_str!("fixtures/pedal-offset.musicxml");
+        let ordinary = from_musicxml(xml).unwrap();
+        assert!(
+            !ordinary
+                .leaves()
+                .iter()
+                .any(|(_, element)| matches!(element, StreamElement::PedalBoundary(_)))
+        );
+        let score = from_musicxml_for_lilypond(xml).unwrap();
         let marks: Vec<_> = score
             .leaves()
             .into_iter()

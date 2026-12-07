@@ -2242,7 +2242,7 @@ mod tests {
     #[test]
     fn musicxml_expression_marks_are_written_at_their_notes() {
         let xml = include_str!("musicxml/fixtures/expressions.musicxml");
-        let score = crate::musicxml::from_musicxml(xml).unwrap();
+        let score = crate::musicxml::from_musicxml_for_lilypond(xml).unwrap();
         let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
         let at = |fragment: &str| {
             text.find(fragment)
@@ -2262,7 +2262,7 @@ mod tests {
     #[test]
     fn lyrics_follow_the_voice_without_a_fabricated_staff_id() {
         let xml = include_str!("musicxml/fixtures/expressions.musicxml");
-        let score = crate::musicxml::from_musicxml(xml).unwrap();
+        let score = crate::musicxml::from_musicxml_for_lilypond(xml).unwrap();
         let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
         assert!(text.contains("\\addlyrics"));
         assert!(!text.contains("alignBelowContext"), "{text}");
