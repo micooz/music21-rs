@@ -279,8 +279,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Checkout reference sources
+        uses: ./.github/actions/reference-sources
 
       # Nothing is built here; nextest is run through cargo.
       - name: Install Rust toolchain
@@ -560,8 +561,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Checkout reference sources
+        uses: ./.github/actions/reference-sources
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -868,8 +870,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Checkout reference sources
+        uses: ./.github/actions/reference-sources
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -1180,8 +1183,9 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Checkout reference sources
+        uses: ./.github/actions/reference-sources
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

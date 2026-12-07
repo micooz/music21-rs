@@ -1,0 +1,19 @@
+name: Checkout reference sources
+description: Fetch the pinned reference repositories needed by parity and documentation jobs.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: float3/music21
+        ref: 640186c9d224b1dc7b369b37f81bf8757794971b
+        path: music21
+    - uses: actions/checkout@v7
+      with:
+        repository: PLAINSOUND/hexatone
+        ref: bb10c7891ef6dfefae22d3a29564fc8a6267065b
+        path: hexatone
+    - shell: bash
+      run: |
+        git config -f .gitmodules submodule.music21.url https://github.com/float3/music21.git
+        git config -f .gitmodules submodule.hexatone.url https://github.com/PLAINSOUND/hexatone.git

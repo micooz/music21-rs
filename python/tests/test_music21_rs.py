@@ -2827,6 +2827,39 @@ def test_musicxml_is_read_into_the_wheels_own_streams():
     assert rest.quarterLength == 0.5
 
 
+def test_musicxml_multiple_voices_remain_separate():
+    polyphonic = MUSICXML.replace(
+        "</measure>",
+        '<backup><duration>4</duration></backup>'
+        '<note><pitch><step>G</step><octave>3</octave></pitch>'
+        '<duration>4</duration><voice>2</voice><type>half</type></note>'
+        '</measure>',
+    )
+    measure = m.from_musicxml(polyphonic).parts[0].getElementsByClass("Measure")[0]
+    voices = measure.getElementsByClass("Voice")
+    assert len(voices) == 2
+    assert [type(element).__name__ for element in voices[0]] == ["Note", "Chord", "Rest"]
+    assert [type(element).__name__ for element in voices[1]] == ["Note"]
+
+
+def test_musicxml_single_voice_slur_references_measure_notes():
+    xml = '''<score-partwise version="4.0">
+      <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+      <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>
+          <voice>1</voice><type>quarter</type><notations><slur type="start" number="1"/></notations></note>
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration>
+          <voice>1</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+      </measure></part></score-partwise>'''
+    score = m.from_musicxml(xml)
+    part = score.parts[0]
+    measure = part.getElementsByClass("Measure")[0]
+    notes = list(measure.getElementsByClass("Note"))
+    slurs = list(score.recurse().getElementsByClass("Slur"))
+    assert len(slurs) == 1
+    assert slurs[0].getSpannedElements() == notes
+
+
 def test_what_is_read_is_written_back_as_musicxml():
     written = m.to_musicxml(m.from_musicxml(MUSICXML), encoding_date="2026-01-01")
     assert "<encoding-date>2026-01-01</encoding-date>" in written

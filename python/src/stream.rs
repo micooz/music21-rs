@@ -6118,7 +6118,26 @@ pub(crate) fn from_crate_as<'py>(
     stream: &RsStream,
     whose: Whose,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let built = build_as(py, stream, whose)?;
+    let built = build_as(py, stream, whose, false)?;
+    insert_brackets(&built.brackets)?;
+    Ok(built.made)
+}
+
+pub(crate) fn musicxml_from_crate<'py>(
+    py: Python<'py>,
+    stream: &RsStream,
+) -> PyResult<Bound<'py, PyAny>> {
+    let whose = if crate::installed_class(py, "music21.note", "Note").is_some()
+        && py
+            .import("sys")?
+            .getattr("modules")?
+            .contains("music21.stream")?
+    {
+        Whose::Music21
+    } else {
+        Whose::Wheel
+    };
+    let built = build_as(py, stream, whose, true)?;
     insert_brackets(&built.brackets)?;
     Ok(built.made)
 }
@@ -6132,7 +6151,7 @@ pub(crate) fn from_crate_with_leaves<'py>(
     py: Python<'py>,
     stream: &RsStream,
 ) -> PyResult<(Bound<'py, PyAny>, Leaves)> {
-    let built = build_as(py, stream, Whose::Wheel)?;
+    let built = build_as(py, stream, Whose::Wheel, false)?;
     insert_brackets(&built.brackets)?;
     Ok((built.made, built.leaves))
 }
@@ -6158,7 +6177,12 @@ fn insert_brackets(brackets: &[(Bound<'_, PyAny>, Bound<'_, PyAny>, f64)]) -> Py
 }
 
 /// [`from_crate_as`], keeping what each leaf became.
-fn build_as<'py>(py: Python<'py>, stream: &RsStream, whose: Whose) -> PyResult<Built<'py>> {
+fn build_as<'py>(
+    py: Python<'py>,
+    stream: &RsStream,
+    whose: Whose,
+    flatten_single_voice: bool,
+) -> PyResult<Built<'py>> {
     let made = match whose {
         Whose::Wheel => {
             let class = match stream.kind() {
@@ -6201,13 +6225,33 @@ fn build_as<'py>(py: Python<'py>, stream: &RsStream, whose: Whose) -> PyResult<B
         // is one leaf, built or left out.
         let object = match event.element() {
             StreamElement::Stream(inner) => {
-                let built = build_as(py, inner, whose)?;
+                let built = build_as(py, inner, whose, flatten_single_voice)?;
                 brackets.extend(built.brackets);
                 if let Some(ending) = inner.ending() {
                     endings.push((ending, built.made.clone(), event.offset()));
                 }
                 let first = leaves.len();
                 leaves.extend(built.leaves);
+                if flatten_single_voice
+                    && stream.kind() == StreamKind::Measure
+                    && inner.kind() == StreamKind::Voice
+                    && stream.voices().len() == 1
+                {
+                    for child in built.made.try_iter()? {
+                        let child = child?;
+                        let offset: f64 = built
+                            .made
+                            .call_method1("elementOffset", (&child,))?
+                            .extract()?;
+                        let priority: i32 = child
+                            .getattr("priority")
+                            .ok()
+                            .and_then(|value| value.extract().ok())
+                            .unwrap_or_default();
+                        objects.push((event.offset() + offset, priority, child));
+                    }
+                    continue;
+                }
                 if matches!(inner.kind(), StreamKind::Part | StreamKind::PartStaff) {
                     parts.push((built.made.clone(), first..leaves.len()));
                 }

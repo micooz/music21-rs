@@ -134,7 +134,8 @@ fn to_midi<'py>(
 /// compressed `.mxl` is a zip holding the document; unpack it first.
 #[pyfunction]
 fn from_musicxml<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
-    handed_back(py, music21::musicxml::from_musicxml(text))
+    let read = music21::musicxml::from_musicxml(text).map_err(format_error)?;
+    crate::stream::musicxml_from_crate(py, &read)
 }
 
 /// Reads ABC text as music21's `converter.parse` reads it.
