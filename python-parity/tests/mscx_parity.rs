@@ -153,11 +153,9 @@ const SCORES: &[Score] = &[
         name: "pickup",
         about: "a pickup measure one part rests through",
         style_shows_name: false,
-        expect: Expect::OutlineDiffers(
-            "MuseScore writes the rest that fills a pickup as a measure rest one beat long. \
-             Its export says only that the rest fills its measure, and the MusicXML reader, \
-             as music21 does, gives such a rest the whole bar of the meter, which pushes \
-             every later measure of that part along. The file's length is the right one.",
+        expect: Expect::MusicXmlDiffers(
+            "The pickup's one-beat rest retains its written duration and is exported as \
+             a quarter rest; MuseScore exports it as a full-measure rest.",
         ),
     },
     Score {

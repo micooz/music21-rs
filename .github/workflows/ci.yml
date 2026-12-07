@@ -1105,11 +1105,11 @@ jobs:
           PY
 
       - name: Configure Pages
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.repository == 'float3/music21-rs'
         uses: actions/configure-pages@v6
 
       - name: Upload docs artifact
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.repository == 'float3/music21-rs'
         uses: actions/upload-pages-artifact@v5
         with:
           path: target/pages
@@ -1126,7 +1126,7 @@ jobs:
     needs:
       - lint
       - site
-    if: ${{ !cancelled() && !failure() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && github.repository == 'float3/music21-rs' }}
     permissions:
       contents: read
       pages: write
@@ -1382,7 +1382,7 @@ jobs:
       - lint
       - site
       - report
-    if: ${{ !cancelled() && !failure() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && github.repository == 'float3/music21-rs' }}
     permissions:
       contents: read
       pages: write
