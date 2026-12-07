@@ -715,7 +715,9 @@ pub(super) fn spanners_within(
                 parser.direction_spanners(element, staff, offset)
             }
             SpannerStep::Notations => match target {
-                Some(uid) => parser.notation_spanners(element, uid).map(|()| Vec::new()),
+                Some(uid) => parser
+                    .notation_spanners(element, uid, "")
+                    .map(|()| Vec::new()),
                 None => Ok(Vec::new()),
             },
             SpannerStep::One { kind, duplicates } => Ok(vec![parser.one_spanner(
@@ -1114,6 +1116,7 @@ struct PartParser<'a, 'x> {
     /// The arpeggios across chords, by their number and the offset in the
     /// part they stand at, each as where it stands among the spanners.
     arpeggios: Vec<((String, FloatType), usize)>,
+    engraving_slurs: Vec<EngravingSlurMark>,
     /// The rest of several measures still taking rests, by where it stands
     /// among the spanners, and how many more it takes: music21's
     /// `activeMultiMeasureRestSpanner` and `multiMeasureRestsToCapture`.
@@ -1122,6 +1125,16 @@ struct PartParser<'a, 'x> {
     /// The rests of several measures that have stopped taking rests, in
     /// the order they stopped.
     multi_rests: Vec<usize>,
+}
+
+struct EngravingSlurMark {
+    time: FloatType,
+    uid: usize,
+    number: Option<String>,
+    voice: String,
+    start: bool,
+    placement: Option<Placement>,
+    line_type: Option<String>,
 }
 
 impl<'a, 'x> PartParser<'a, 'x> {
@@ -1159,6 +1172,7 @@ impl<'a, 'x> PartParser<'a, 'x> {
             first_measure_parsed: false,
             at_sounding_pitch: true,
             arpeggios: Vec::new(),
+            engraving_slurs: Vec::new(),
             multi_rest: None,
             multi_rests_left: 0,
             multi_rests: Vec::new(),
@@ -1216,6 +1230,7 @@ impl<'a, 'x> PartParser<'a, 'x> {
         self.remove_finale_ending_rest(last_forward);
         self.end_multi_rest();
         self.importer.tuplets_after = self.active_tuplets;
+        self.finish_engraving_slurs();
 
         // Endings, from the brackets over the measures.
         for bracket in &self.brackets {
@@ -1261,6 +1276,57 @@ impl<'a, 'x> PartParser<'a, 'x> {
                 stream: built.0,
                 uids: built.1,
             }])
+        }
+    }
+
+    fn finish_engraving_slurs(&mut self) {
+        self.engraving_slurs
+            .sort_by(|a, b| a.time.total_cmp(&b.time));
+        let mut seen = std::collections::HashSet::new();
+        self.engraving_slurs
+            .retain(|mark| seen.insert((mark.uid, mark.number.clone(), mark.start)));
+        let mut open: Vec<(String, Building)> = Vec::new();
+        for mark in std::mem::take(&mut self.engraving_slurs) {
+            if mark.start {
+                let mut building = Building::new(SpannerKind::Slur, mark.number.as_deref());
+                building.add(mark.uid);
+                building.placement = mark.placement;
+                building.line_type = mark.line_type;
+                open.push((mark.voice, building));
+                continue;
+            }
+            let matching: Vec<_> = open
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, span))| span.id_local == mark.number)
+                .map(|(i, _)| i)
+                .collect();
+            let same_voice: Vec<_> = matching
+                .iter()
+                .copied()
+                .filter(|i| open[*i].0 == mark.voice)
+                .collect();
+            let candidate = if same_voice.len() == 1 {
+                Some(same_voice[0])
+            } else if same_voice.is_empty() && matching.len() == 1 {
+                Some(matching[0])
+            } else {
+                None
+            };
+            let mut building = if let Some(index) = candidate {
+                open.remove(index).1
+            } else {
+                Building::new(SpannerKind::Slur, mark.number.as_deref())
+            };
+            building.add(mark.uid);
+            if mark.placement.is_some() {
+                building.placement = mark.placement;
+            }
+            if mark.line_type.is_some() {
+                building.line_type = mark.line_type;
+            }
+            building.complete = true;
+            self.importer.state.spanners.push(building);
         }
     }
 
@@ -2157,6 +2223,11 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
 
     /// Spanners that knew an element by one number know it by another.
     fn rename(&mut self, from: usize, to: usize) {
+        for mark in &mut self.part.engraving_slurs {
+            if mark.uid == from {
+                mark.uid = to;
+            }
+        }
         for building in &mut self.part.importer.state.spanners {
             let mut renamed: Vec<usize> = Vec::new();
             for uid in &building.uids {
@@ -2434,7 +2505,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
     /// joined once the rest has a number.
     fn rest_spanners(&mut self, element: &'x Xml, uid: usize) -> Result<()> {
         for notations in element.find_all("notations") {
-            self.notation_spanners(notations, uid)?;
+            self.notation_spanners(notations, uid, element.child_text("voice"))?;
         }
         Ok(())
     }
@@ -2499,7 +2570,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
         for notations in element.find_all("notations") {
             self.notations(notations, general)?;
             if !is_rest {
-                self.notation_spanners(notations, uid)?;
+                self.notation_spanners(notations, uid, element.child_text("voice"))?;
             }
         }
         Ok(())
@@ -2822,7 +2893,7 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
     }
 
     /// music21's `xmlNotationsToSpanners` and the arpeggios across chords.
-    fn notation_spanners(&mut self, notations: &'x Xml, uid: usize) -> Result<()> {
+    fn notation_spanners(&mut self, notations: &'x Xml, uid: usize, voice: &str) -> Result<()> {
         for tag in ["arpeggiate", "non-arpeggiate"] {
             for written in notations.find_all(tag) {
                 let Some(number) = written.get("number") else {
@@ -2877,6 +2948,25 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
             }
         }
         for slur in notations.find_all("slur") {
+            if self.part.importer.preserve_engraving {
+                if let Some(kind @ ("start" | "stop")) = slur.get("type") {
+                    self.part.engraving_slurs.push(EngravingSlurMark {
+                        time: op_frac(self.part.last_measure_offset + self.offset),
+                        uid,
+                        number: slur.get("number").map(str::to_owned),
+                        voice: if voice.is_empty() {
+                            self.last_voice.as_deref().unwrap_or("1")
+                        } else {
+                            voice
+                        }
+                        .to_owned(),
+                        start: kind == "start",
+                        placement: placement_of(slur),
+                        line_type: slur.get("line-type").map(str::to_owned),
+                    });
+                }
+                continue;
+            }
             let index = self.one_spanner(slur, Some(uid), SpannerKind::Slur, false);
             let building = &mut self.part.importer.state.spanners[index];
             if let Some(line_type) = slur.get("line-type") {
@@ -4846,6 +4936,60 @@ mod tests {
         let engraved = from_musicxml_for_lilypond(&xml).unwrap();
         assert!(ordinary.parts()[0].measures()[0].voices().is_empty());
         assert_eq!(engraved.parts()[0].measures()[0].voices().len(), 1);
+    }
+
+    #[test]
+    fn slur_pairs_across_voices_in_timeline_order() {
+        let xml = score(
+            r#"<measure number="1"><attributes><divisions>1</divisions></attributes>
+            <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>
+            <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+            <backup><duration>3</duration></backup>
+            <note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><notations><slur type="start" number="1"/></notations></note>
+            </measure>"#,
+        );
+        let read = from_musicxml_for_lilypond(&xml).unwrap();
+        let leaves = read.leaves();
+        let slurs: Vec<_> = read
+            .spanners()
+            .iter()
+            .filter(|s| s.kind() == SpannerKind::Slur)
+            .collect();
+        assert_eq!(slurs.len(), 1);
+        let offsets: Vec<_> = slurs[0]
+            .spanned()
+            .iter()
+            .map(|p| leaves[p.unwrap()].0)
+            .collect();
+        assert_eq!(offsets, [0.0, 2.0]);
+    }
+
+    #[test]
+    fn engraving_slurs_with_shared_number_prefer_their_own_voice() {
+        let xml = score(
+            r#"<measure number="1"><attributes><divisions>1</divisions></attributes>
+            <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="start" number="1"/></notations></note>
+            <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+            <backup><duration>2</duration></backup>
+            <note><pitch><step>G</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>half</type><notations><slur type="start" number="1"/></notations></note>
+            <note><pitch><step>A</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+            </measure>"#,
+        );
+        let read = from_musicxml_for_lilypond(&xml).unwrap();
+        let leaves = read.leaves();
+        let mut spans: Vec<Vec<_>> = read
+            .spanners()
+            .iter()
+            .filter(|s| s.kind() == SpannerKind::Slur)
+            .map(|s| {
+                s.spanned()
+                    .iter()
+                    .map(|p| leaves[p.unwrap()].0 as i32)
+                    .collect()
+            })
+            .collect();
+        spans.sort();
+        assert_eq!(spans, [vec![0, 1], vec![0, 2]]);
     }
 
     #[test]

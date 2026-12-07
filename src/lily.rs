@@ -89,7 +89,9 @@ enum Kind {
     ScoreBody {
         music: usize,
     },
-    OutputDef,
+    OutputDef {
+        minimal_breaking: bool,
+    },
     Layout,
     MusicList {
         contents: Vec<Item>,
@@ -267,7 +269,13 @@ impl Tree {
             Kind::ScoreBody { music } | Kind::Music { composite: music } => {
                 self.string_output(*music)
             }
-            Kind::OutputDef => "\\paper { }".to_string(),
+            Kind::OutputDef { minimal_breaking } => {
+                if *minimal_breaking {
+                    "\\paper { page-breaking = #ly:minimal-breaking }".to_string()
+                } else {
+                    "\\paper { }".to_string()
+                }
+            }
             Kind::Layout => {
                 let lines = [
                     "\\layout {",
@@ -720,7 +728,15 @@ impl<'a> Converter<'a> {
         ));
         let header = self.tree.add(Kind::Header { body: None });
         let score_block = self.score_block(score)?;
-        let output = self.tree.add(Kind::OutputDef);
+        // LilyPond's optimal page breaker can assert on imported forced breaks.
+        let minimal_breaking = !self.ignore_page_layout
+            && score.leaves().iter().any(|(_, element)| {
+                matches!(
+                    element,
+                    StreamElement::Layout(crate::layout::Layout::Page(_))
+                )
+            });
+        let output = self.tree.add(Kind::OutputDef { minimal_breaking });
         let layout = self.tree.add(Kind::Layout);
         let contents: Vec<Item> = [version, header, score_block, output, layout]
             .into_iter()
@@ -2322,5 +2338,26 @@ mod tests {
         let stop = text.find("\\=1)").unwrap();
         assert!(grace < start && start < close && close < stop, "{text}");
         assert!(text[grace..start].contains("g' 16"), "{text}");
+    }
+
+    #[cfg(feature = "musicxml")]
+    #[test]
+    fn explicit_page_breaks_use_minimal_page_breaking() {
+        let xml = r#"<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+        <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure>
+        <measure number="2"><print new-page="yes"/><note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>"#;
+        let score = crate::musicxml::from_musicxml_for_lilypond(xml).unwrap();
+        let text = to_lilypond_with_layout(&score, &LilyOptions::default(), false).unwrap();
+        assert!(text.contains("\\pageBreak"));
+        assert!(text.contains("page-breaking = #ly:minimal-breaking"));
+        let ignored = to_lilypond_with_layout(&score, &LilyOptions::default(), true).unwrap();
+        assert!(!ignored.contains("\\pageBreak"));
+        assert!(!ignored.contains("ly:minimal-breaking"));
+        let ordinary = crate::musicxml::from_musicxml_for_lilypond(include_str!(
+            "musicxml/fixtures/overlapping-slurs.musicxml"
+        ))
+        .unwrap();
+        let ordinary = to_lilypond(&ordinary, &LilyOptions::default()).unwrap();
+        assert!(!ordinary.contains("ly:minimal-breaking"));
     }
 }
