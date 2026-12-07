@@ -1746,7 +1746,7 @@ impl<'a> Tune<'a> {
                 StreamElement::Barline(_)
                 | StreamElement::Layout(_)
                 | StreamElement::TextBox(_) => {}
-                StreamElement::PedalObject(_) => {
+                StreamElement::PedalObject(_) | StreamElement::PedalBoundary(_) => {
                     return Err(abc_error("ABC has no pedal bounces or gaps"));
                 }
                 StreamElement::RehearsalMark(_) => {

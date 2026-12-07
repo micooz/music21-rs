@@ -2232,6 +2232,7 @@ impl<'a, 'b> MeasureExporter<'a, 'b> {
                 )));
             }
             StreamElement::PedalObject(object) => self.pedal_object_elements(object, position),
+            StreamElement::PedalBoundary(_) => {}
             StreamElement::RehearsalMark(mark) => {
                 // music21's `rehearsalMarkToXml`: a mark is centred on where
                 // it stands, as its class starts every mark out.
@@ -2284,7 +2285,6 @@ impl<'a, 'b> MeasureExporter<'a, 'b> {
             _ => "sustain",
         };
         let types: &[&str] = match object.kind() {
-            PedalObjectKind::Start | PedalObjectKind::Stop => return,
             PedalObjectKind::Bounce => match pedal.form {
                 Some(PedalForm::Line | PedalForm::SymbolLine) => &["change"],
                 Some(PedalForm::SymbolAlt) => &[down],

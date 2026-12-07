@@ -131,10 +131,6 @@ enum Kind {
     NewLyrics {
         lists: Vec<usize>,
     },
-    PropertySet {
-        property: String,
-        value: String,
-    },
     EventChord {
         simple: Option<usize>,
         post: Vec<String>,
@@ -345,7 +341,6 @@ impl Tree {
                 .iter()
                 .map(|list| format!("\\addlyrics {}", self.string_output(*list)))
                 .collect(),
-            Kind::PropertySet { property, value } => format!("\\set {property} = {value} "),
             Kind::EventChord {
                 simple,
                 post,
@@ -480,7 +475,6 @@ fn letters_only(text: &str) -> String {
         .collect()
 }
 
-
 // ------------------------------------------------------------ translator
 
 /// music21's `LilypondConverter`.
@@ -532,13 +526,39 @@ fn is_part(stream: &Stream) -> bool {
 }
 
 fn measure_metadata(element: &StreamElement) -> bool {
-    matches!(element, StreamElement::Clef(_) | StreamElement::KeySignature(_) |
-        StreamElement::Key(_) | StreamElement::TimeSignature(_) |
-        StreamElement::MetronomeMark(_) | StreamElement::Layout(_))
+    matches!(
+        element,
+        StreamElement::Clef(_)
+            | StreamElement::KeySignature(_)
+            | StreamElement::Key(_)
+            | StreamElement::TimeSignature(_)
+            | StreamElement::MetronomeMark(_)
+            | StreamElement::Layout(_)
+    )
 }
 
 fn dynamic_command(value: &str) -> Option<&str> {
-    matches!(value, "ppppp" | "pppp" | "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff" | "ffff" | "fffff" | "sf" | "sfz" | "sffz" | "fp" | "rfz").then_some(value)
+    matches!(
+        value,
+        "ppppp"
+            | "pppp"
+            | "ppp"
+            | "pp"
+            | "p"
+            | "mp"
+            | "mf"
+            | "f"
+            | "ff"
+            | "fff"
+            | "ffff"
+            | "fffff"
+            | "sf"
+            | "sfz"
+            | "sffz"
+            | "fp"
+            | "rfz"
+    )
+    .then_some(value)
 }
 
 impl<'a> Converter<'a> {
@@ -546,27 +566,57 @@ impl<'a> Converter<'a> {
         let leaves = stream.leaves();
         for span in stream.spanners() {
             use crate::spanner::{PedalObjectKind, PedalType, SpannerKind};
-            if span.kind() == SpannerKind::PedalMark && span.pedal().is_some_and(|pedal| pedal.pedal_type == Some(PedalType::Sustain)) {
+            if span.kind() == SpannerKind::PedalMark
+                && span
+                    .pedal()
+                    .is_some_and(|pedal| pedal.pedal_type == Some(PedalType::Sustain))
+            {
                 for position in span.spanned().iter().flatten() {
-                    if let Some((_, element @ StreamElement::PedalObject(mark))) = leaves.get(*position).copied() {
-                        if mark.kind() == PedalObjectKind::Bounce {
-                            self.marks.entry(element as *const StreamElement as usize).or_default().pedal_bounce = true;
-                        }
+                    if let Some((_, element @ StreamElement::PedalObject(mark))) =
+                        leaves.get(*position).copied()
+                        && mark.kind() == PedalObjectKind::Bounce
+                    {
+                        self.marks
+                            .entry(element as *const StreamElement as usize)
+                            .or_default()
+                            .pedal_bounce = true;
                     }
                 }
             }
             if span.kind() != SpannerKind::Slur {
                 continue;
             }
-            let Some(first) = span.spanned().first().and_then(|i| *i).and_then(|i| leaves.get(i)) else { continue };
-            let Some(last) = span.spanned().last().and_then(|i| *i).and_then(|i| leaves.get(i)) else { continue };
+            let Some(first) = span
+                .spanned()
+                .first()
+                .and_then(|i| *i)
+                .and_then(|i| leaves.get(i))
+            else {
+                continue;
+            };
+            let Some(last) = span
+                .spanned()
+                .last()
+                .and_then(|i| *i)
+                .and_then(|i| leaves.get(i))
+            else {
+                continue;
+            };
             let first = first.1 as *const StreamElement as usize;
             let last = last.1 as *const StreamElement as usize;
             let first_marks = self.marks.entry(first).or_default();
-            if first_marks.slur_start { return Err(lily_error("overlapping slurs on one note are not supported")); }
+            if first_marks.slur_start {
+                return Err(lily_error(
+                    "overlapping slurs on one note are not supported",
+                ));
+            }
             first_marks.slur_start = true;
             let last_marks = self.marks.entry(last).or_default();
-            if last_marks.slur_stop { return Err(lily_error("overlapping slurs on one note are not supported")); }
+            if last_marks.slur_stop {
+                return Err(lily_error(
+                    "overlapping slurs on one note are not supported",
+                ));
+            }
             last_marks.slur_stop = true;
         }
         for event in stream.events() {
@@ -578,23 +628,39 @@ impl<'a> Converter<'a> {
     }
 
     fn prepare_repeats(&mut self, stream: &'a Stream) -> Result<()> {
-        let measures: Vec<&Stream> = stream.events().iter().filter_map(|event| match event.element() {
-            StreamElement::Stream(inner) if inner.kind() == StreamKind::Measure => Some(&**inner),
-            _ => None,
-        }).collect();
+        let measures: Vec<&Stream> = stream
+            .events()
+            .iter()
+            .filter_map(|event| match event.element() {
+                StreamElement::Stream(inner) if inner.kind() == StreamKind::Measure => {
+                    Some(&**inner)
+                }
+                _ => None,
+            })
+            .collect();
         let mut starts = Vec::new();
         let mut implicit = 0;
         for (index, measure) in measures.iter().enumerate() {
-            if measure.left_barline().and_then(|b| b.repeat_direction()) == Some(RepeatDirection::Start) {
+            if measure.left_barline().and_then(|b| b.repeat_direction())
+                == Some(RepeatDirection::Start)
+            {
                 starts.push(index);
             }
-            if let Some(bar) = measure.right_barline().filter(|b| b.repeat_direction() == Some(RepeatDirection::End)) {
+            if let Some(bar) = measure
+                .right_barline()
+                .filter(|b| b.repeat_direction() == Some(RepeatDirection::End))
+            {
                 let start = starts.pop().unwrap_or(implicit);
-                self.repeat_starts.insert(measures[start] as *const Stream as usize, bar.repeat_times().unwrap_or(2));
+                self.repeat_starts.insert(
+                    measures[start] as *const Stream as usize,
+                    bar.repeat_times().unwrap_or(2),
+                );
                 implicit = index + 1;
             }
         }
-        if !starts.is_empty() { return Err(lily_error("repeat start has no end")); }
+        if !starts.is_empty() {
+            return Err(lily_error("repeat start has no end"));
+        }
         for event in stream.events() {
             if let StreamElement::Stream(inner) = event.element() {
                 self.prepare_repeats(inner)?;
@@ -804,7 +870,10 @@ impl<'a> Converter<'a> {
         start_staff: bool,
         voice_style: Option<&str>,
     ) -> Result<usize> {
-        if is_part(stream) { self.staff_lowest_line = 31; self.measure_clefs.clear(); }
+        if is_part(stream) {
+            self.staff_lowest_line = 31;
+            self.measure_clefs.clear();
+        }
         let id_text = stream_id(stream, &mut self.unnamed);
         let (context, id) = match context_type {
             Some(context) => (
@@ -816,7 +885,11 @@ impl<'a> Converter<'a> {
                 Some(self.tree.add(Kind::OptionalId(letters_only(&id_text)))),
             ),
             None if stream.kind() == StreamKind::Voice && stream.id().is_some() => (
-                "Voice".to_string(), Some(self.tree.add(Kind::OptionalId(string_literal(&format!("ossia-voice-{}", id_text))))),
+                "Voice".to_string(),
+                Some(self.tree.add(Kind::OptionalId(string_literal(&format!(
+                    "ossia-voice-{}",
+                    id_text
+                ))))),
             ),
             None => ("Voice".to_string(), None),
         };
@@ -828,14 +901,16 @@ impl<'a> Converter<'a> {
         if lines != 5 {
             modifications.push(format!("\\override StaffSymbol.line-count = #{lines}"));
         }
-        let lyrics = self.new_lyrics(stream, &letters_only(&id_text));
+        let lyrics = self.new_lyrics(stream);
         let sequential = self.sequential_from_stream(stream, start_staff)?;
         if let Some(style) = voice_style {
             let list = match self.tree.nodes[sequential].kind {
                 Kind::Sequential { list, .. } => list,
                 _ => unreachable!(),
             };
-            self.tree.contents_mut(list)?.insert(0, Item::Text(format!("{style} ")));
+            self.tree
+                .contents_mut(list)?
+                .insert(0, Item::Text(format!("{style} ")));
         }
         let grouped = self.tree.add(Kind::Grouped {
             simultaneous: None,
@@ -853,7 +928,13 @@ impl<'a> Converter<'a> {
             })
         });
         Ok(self.tree.add(Kind::Prefix {
-            kind: kind.unwrap_or(if stream.kind() == StreamKind::Voice && stream.id().is_some() { "context" } else { "new" }),
+            kind: kind.unwrap_or(
+                if stream.kind() == StreamKind::Voice && stream.id().is_some() {
+                    "context"
+                } else {
+                    "new"
+                },
+            ),
             context,
             id,
             modification,
@@ -863,14 +944,10 @@ impl<'a> Converter<'a> {
     }
 
     /// `lyNewLyricsFromStream`.
-    fn new_lyrics(&mut self, stream: &Stream, id: &str) -> usize {
-        let aligned = format!("#{}", quote(id));
+    fn new_lyrics(&mut self, stream: &Stream) -> usize {
         let mut lists = Vec::new();
         for (_, lyrics) in stream_lyrics(stream) {
-            let mut items = vec![Item::Node(self.tree.add(Kind::PropertySet {
-                property: "alignBelowContext".to_string(),
-                value: aligned.clone(),
-            }))];
+            let mut items = vec![Item::Text("\\set ignoreMelismata = ##t ".to_string())];
             self.in_word = false;
             for lyric in lyrics {
                 let text = self.lyric_text(lyric);
@@ -945,30 +1022,71 @@ impl<'a> Converter<'a> {
                 end += 1;
             }
             let group = &events[start..end];
-            if stream.kind() == StreamKind::Voice || (stream.kind() == StreamKind::Measure && group.iter().any(|event| matches!(event.element(), StreamElement::Note(_) | StreamElement::Chord(_) | StreamElement::Rest(_)))) {
+            if stream.kind() == StreamKind::Voice
+                || (stream.kind() == StreamKind::Measure
+                    && group.iter().any(|event| {
+                        matches!(
+                            event.element(),
+                            StreamElement::Note(_)
+                                | StreamElement::Chord(_)
+                                | StreamElement::Rest(_)
+                        )
+                    }))
+            {
                 while let Some((at, value)) = self.measure_dynamics.get(dynamic_index) {
-                    if *at > offset + 1e-9 { break; }
+                    if *at > offset + 1e-9 {
+                        break;
+                    }
                     if let Some(value) = dynamic_command(value) {
-                        let command = self.embedded(format!("\\once \\omit DynamicText <>\\{value} "));
+                        let command =
+                            self.embedded(format!("\\once \\omit DynamicText <>\\{value} "));
                         self.append_to_context(command)?;
                     }
                     dynamic_index += 1;
                 }
             }
             self.split_rest_position = None;
-            if stream.kind() == StreamKind::Voice && group.iter().any(|event| matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden())) {
-                self.split_rest_position = self.rest_position_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).map(|(_, pos)| *pos);
-                if let Some((_, position)) = self.rest_position_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).copied() {
-                    let command = self.embedded(format!("\\once \\override Rest.staff-position = #{position}"));
+            if stream.kind() == StreamKind::Voice
+                && group.iter().any(
+                    |event| matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden()),
+                )
+            {
+                self.split_rest_position = self
+                    .rest_position_overrides
+                    .iter()
+                    .find(|(at, _)| (*at - offset).abs() < 1e-9)
+                    .map(|(_, pos)| *pos);
+                if let Some((_, position)) = self
+                    .rest_position_overrides
+                    .iter()
+                    .find(|(at, _)| (*at - offset).abs() < 1e-9)
+                    .copied()
+                {
+                    let command = self.embedded(format!(
+                        "\\once \\override Rest.staff-position = #{position}"
+                    ));
                     self.append_to_context(command)?;
                 }
-                if let Some((_, direction)) = self.rest_direction_overrides.iter().find(|(at, _)| (*at - offset).abs() < 1e-9).copied() {
-                    let command = self.embedded(format!("\\once \\override Rest.direction = #{direction}"));
+                if let Some((_, direction)) = self
+                    .rest_direction_overrides
+                    .iter()
+                    .find(|(at, _)| (*at - offset).abs() < 1e-9)
+                    .copied()
+                {
+                    let command =
+                        self.embedded(format!("\\once \\override Rest.direction = #{direction}"));
                     self.append_to_context(command)?;
                 }
             }
             if group.len() == 1 {
-                if !(stream.kind() == StreamKind::Measure && matches!(group[0].element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_))) {
+                if !(stream.kind() == StreamKind::Measure
+                    && matches!(
+                        group[0].element(),
+                        StreamElement::Dynamic(_)
+                            | StreamElement::PedalObject(_)
+                            | StreamElement::PedalBoundary(_)
+                    ))
+                {
                     self.append_element(group[0].element())?;
                 }
             } else {
@@ -1007,37 +1125,94 @@ impl<'a> Converter<'a> {
                         let mut used: Vec<(FloatType, FloatType, i32, i32)> = Vec::new();
                         for (index, voice) in voices.iter().enumerate() {
                             for event in voice.events() {
-                                if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden()) { continue; }
+                                if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden())
+                                {
+                                    continue;
+                                }
                                 let at = event.offset();
                                 let end = at + event.element().quarter_length();
                                 let height = match event.element() {
-                                    StreamElement::Rest(rest) => match rest.duration().type_and_dots().map(|(kind, _)| kind) {
-                                        Some(crate::duration::DurationType::Whole | crate::duration::DurationType::Half) => 2,
-                                        Some(crate::duration::DurationType::ThirtySecond) => 12,
-                                        Some(crate::duration::DurationType::SixtyFourth) => 14,
-                                        Some(crate::duration::DurationType::HundredTwentyEighth) => 16,
-                                        Some(crate::duration::DurationType::TwoHundredFiftySixth | crate::duration::DurationType::FiveHundredTwelfth | crate::duration::DurationType::TenTwentyFourth | crate::duration::DurationType::TwentyFortyEighth) => 20,
-                                        _ => 8,
-                                    },
+                                    StreamElement::Rest(rest) => {
+                                        match rest.duration().type_and_dots().map(|(kind, _)| kind)
+                                        {
+                                            Some(
+                                                crate::duration::DurationType::Whole
+                                                | crate::duration::DurationType::Half,
+                                            ) => 2,
+                                            Some(crate::duration::DurationType::ThirtySecond) => 12,
+                                            Some(crate::duration::DurationType::SixtyFourth) => 14,
+                                            Some(
+                                                crate::duration::DurationType::HundredTwentyEighth,
+                                            ) => 16,
+                                            Some(
+                                                crate::duration::DurationType::TwoHundredFiftySixth
+                                                | crate::duration::DurationType::FiveHundredTwelfth
+                                                | crate::duration::DurationType::TenTwentyFourth
+                                                | crate::duration::DurationType::TwentyFortyEighth,
+                                            ) => 20,
+                                            _ => 8,
+                                        }
+                                    }
                                     _ => 8,
                                 };
-                                let lowest = self.measure_clefs.iter().filter(|(time, _)| *time <= at + 1e-9).map(|(_, line)| *line).last().unwrap_or(self.staff_lowest_line);
+                                let lowest = self
+                                    .measure_clefs
+                                    .iter()
+                                    .filter(|(time, _)| *time <= at + 1e-9)
+                                    .map(|(_, line)| *line)
+                                    .next_back()
+                                    .unwrap_or(self.staff_lowest_line);
                                 let mut obstacles = Vec::new();
                                 for other in &voices {
                                     for item in other.events() {
-                                        if item.offset() > at + 1e-9 || item.offset() + item.element().quarter_length() <= at + 1e-9 { continue; }
+                                        if item.offset() > at + 1e-9
+                                            || item.offset() + item.element().quarter_length()
+                                                <= at + 1e-9
+                                        {
+                                            continue;
+                                        }
                                         match item.element() {
-                                            StreamElement::Note(n) => obstacles.push(n.pitch().diatonic_note_number() as i32 - lowest - 4),
-                                            StreamElement::Chord(chord) => obstacles.extend(chord.notes().iter().map(|n| n.pitch().diatonic_note_number() as i32 - lowest - 4)),
+                                            StreamElement::Note(n) => obstacles.push(
+                                                n.pitch().diatonic_note_number() - lowest - 4,
+                                            ),
+                                            StreamElement::Chord(chord) => {
+                                                obstacles.extend(chord.notes().iter().map(|n| {
+                                                    n.pitch().diatonic_note_number() - lowest - 4
+                                                }))
+                                            }
                                             _ => {}
                                         }
                                     }
                                 }
-                                let occupied: Vec<(i32,i32)> = used.iter().filter(|(start, stop, _, _)| *start < end - 1e-9 && *stop > at + 1e-9).map(|(_, _, p, h)| (*p, *h)).collect();
+                                let occupied: Vec<(i32, i32)> = used
+                                    .iter()
+                                    .filter(|(start, stop, _, _)| {
+                                        *start < end - 1e-9 && *stop > at + 1e-9
+                                    })
+                                    .map(|(_, _, p, h)| (*p, *h))
+                                    .collect();
                                 let preferred = if index % 2 == 0 { 4 } else { -4 };
-                                let mut candidates: Vec<i32> = (-128i32..=128).step_by(2).filter(|pos| obstacles.iter().all(|n| (*pos-*n).abs() >= height + 2) && occupied.iter().all(|(r,h)| (*pos-*r).abs() >= height.max(*h) + 2)).collect();
-                                candidates.sort_by_key(|pos| ((pos-preferred).abs() + (pos.abs()-4).max(0), pos.abs(), *pos));
-                                let position = candidates.first().copied().ok_or_else(|| lily_error("cannot find safe rest position in experimental range"))?;
+                                let mut candidates: Vec<i32> = (-128i32..=128)
+                                    .step_by(2)
+                                    .filter(|pos| {
+                                        obstacles.iter().all(|n| (*pos - *n).abs() >= height + 2)
+                                            && occupied.iter().all(|(r, h)| {
+                                                (*pos - *r).abs() >= height.max(*h) + 2
+                                            })
+                                    })
+                                    .collect();
+                                candidates.sort_by_key(|pos| {
+                                    (
+                                        (pos - preferred).abs() + (pos.abs() - 4).max(0),
+                                        pos.abs(),
+                                        *pos,
+                                    )
+                                });
+                                let position = candidates.first().copied().ok_or_else(|| {
+                                    lily_error(
+                                        "cannot find safe rest position in experimental range",
+                                    )
+                                })?;
                                 used.push((at, end, position, height));
                                 positions[index].push((at, position));
                             }
@@ -1045,36 +1220,72 @@ impl<'a> Converter<'a> {
                     }
                     // LilyPond's rest-only collision handler needs at least one
                     // rest in each direction, even for separately positioned rests.
-                    let mut rest_changes: Vec<Vec<(FloatType, &'static str)>> = vec![Vec::new(); voices.len()];
+                    let mut rest_changes: Vec<Vec<(FloatType, &'static str)>> =
+                        vec![Vec::new(); voices.len()];
                     for (index, voice) in voices.iter().enumerate() {
                         for event in voice.events() {
-                            if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden()) { continue; }
+                            if !matches!(event.element(), StreamElement::Rest(rest) if !rest.hidden())
+                            {
+                                continue;
+                            }
                             let at = event.offset();
                             let mut rest_indices = Vec::new();
                             let mut has_other = false;
                             for (other_index, other) in voices.iter().enumerate() {
-                                for candidate in other.events().iter().filter(|candidate| (candidate.offset() - at).abs() < 1e-9) {
+                                for candidate in other
+                                    .events()
+                                    .iter()
+                                    .filter(|candidate| (candidate.offset() - at).abs() < 1e-9)
+                                {
                                     match candidate.element() {
-                                        StreamElement::Rest(rest) if !rest.hidden() => rest_indices.push(other_index),
-                                        StreamElement::Rest(_) => {},
+                                        StreamElement::Rest(rest) if !rest.hidden() => {
+                                            rest_indices.push(other_index)
+                                        }
+                                        StreamElement::Rest(_) => {}
                                         other if other.duration().is_some() => has_other = true,
-                                        _ => {},
+                                        _ => {}
                                     }
                                 }
                             }
-                            if !has_other && rest_indices.len() > 1 && rest_indices.last() == Some(&index)
-                                && rest_indices.iter().all(|other| other % 2 == index % 2) {
-                                rest_changes[index].push((at, if index % 2 == 0 { "DOWN" } else { "UP" }));
+                            if !has_other
+                                && rest_indices.len() > 1
+                                && rest_indices.last() == Some(&index)
+                                && rest_indices.iter().all(|other| other % 2 == index % 2)
+                            {
+                                rest_changes[index]
+                                    .push((at, if index % 2 == 0 { "DOWN" } else { "UP" }));
                             }
                         }
                     }
                     for (index, voice) in voices.into_iter().enumerate() {
-                        let style = if single { "\\oneVoice \\revert Rest.staff-position \\revert NoteColumn.horizontal-shift".to_string() }
-                            else if index < 4 { format!("{} \\revert Rest.staff-position", ["\\voiceOne", "\\voiceTwo", "\\voiceThree", "\\voiceFour"][index]) }
-                            else { format!("{} \\revert Rest.staff-position \\override NoteColumn.horizontal-shift = #{}", if index % 2 == 0 { "\\voiceOne" } else { "\\voiceTwo" }, index / 2) };
-                        let saved = std::mem::replace(&mut self.rest_direction_overrides, std::mem::take(&mut rest_changes[index]));
-                        let saved_pos = std::mem::replace(&mut self.rest_position_overrides, std::mem::take(&mut positions[index]));
-                        let composite = self.prefix_from_stream(voice, None, None, false, Some(&style));
+                        let style = if single {
+                            "\\oneVoice \\revert Rest.staff-position \\revert NoteColumn.horizontal-shift".to_string()
+                        } else if index < 4 {
+                            format!(
+                                "{} \\revert Rest.staff-position",
+                                ["\\voiceOne", "\\voiceTwo", "\\voiceThree", "\\voiceFour"][index]
+                            )
+                        } else {
+                            format!(
+                                "{} \\revert Rest.staff-position \\override NoteColumn.horizontal-shift = #{}",
+                                if index % 2 == 0 {
+                                    "\\voiceOne"
+                                } else {
+                                    "\\voiceTwo"
+                                },
+                                index / 2
+                            )
+                        };
+                        let saved = std::mem::replace(
+                            &mut self.rest_direction_overrides,
+                            std::mem::take(&mut rest_changes[index]),
+                        );
+                        let saved_pos = std::mem::replace(
+                            &mut self.rest_position_overrides,
+                            std::mem::take(&mut positions[index]),
+                        );
+                        let composite =
+                            self.prefix_from_stream(voice, None, None, false, Some(&style));
                         self.rest_direction_overrides = saved;
                         self.rest_position_overrides = saved_pos;
                         composites.push(composite?);
@@ -1089,7 +1300,13 @@ impl<'a> Converter<'a> {
                 }
                 for event in group {
                     if !matches!(event.element(), StreamElement::Stream(inner) if inner.kind() == StreamKind::Voice)
-                        && !(stream.kind() == StreamKind::Measure && matches!(event.element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_)))
+                        && !(stream.kind() == StreamKind::Measure
+                            && matches!(
+                                event.element(),
+                                StreamElement::Dynamic(_)
+                                    | StreamElement::PedalObject(_)
+                                    | StreamElement::PedalBoundary(_)
+                            ))
                     {
                         self.append_element(event.element())?;
                     }
@@ -1102,8 +1319,14 @@ impl<'a> Converter<'a> {
 
     /// `appendM21ObjectToContext`.
     fn append_element(&mut self, element: &'a StreamElement) -> Result<()> {
-        if self.suppress_measure_metadata && measure_metadata(element) { return Ok(()); }
-        let marks = self.marks.get(&(element as *const StreamElement as usize)).cloned().unwrap_or_default();
+        if self.suppress_measure_metadata && measure_metadata(element) {
+            return Ok(());
+        }
+        let marks = self
+            .marks
+            .get(&(element as *const StreamElement as usize))
+            .cloned()
+            .unwrap_or_default();
         if marks.pedal_bounce {
             let mark = self.embedded("<>\\sustainOff <>\\sustainOn ");
             self.append_to_context(mark)?;
@@ -1112,19 +1335,29 @@ impl<'a> Converter<'a> {
             && let Some(duration) = element.duration()
             && duration.is_complex()
         {
-            for (index, (_, piece)) in crate::makenotation::element_at_durations(element, duration)?.into_iter().enumerate() {
-                if index > 0 && matches!(element, StreamElement::Rest(_)) {
-                    if let Some(position) = self.split_rest_position {
-                        let command = self.embedded(format!("\\once \\override Rest.staff-position = #{position}"));
-                        self.append_to_context(command)?;
-                    }
+            for (index, (_, piece)) in crate::makenotation::element_at_durations(element, duration)?
+                .into_iter()
+                .enumerate()
+            {
+                if index > 0
+                    && matches!(element, StreamElement::Rest(_))
+                    && let Some(position) = self.split_rest_position
+                {
+                    let command = self.embedded(format!(
+                        "\\once \\override Rest.staff-position = #{position}"
+                    ));
+                    self.append_to_context(command)?;
                 }
                 self.append_owned(piece)?;
                 if index == 0 && marks.slur_start {
-                    let mark = self.embedded("( "); self.append_to_context(mark)?;
+                    let mark = self.embedded("( ");
+                    self.append_to_context(mark)?;
                 }
             }
-            if marks.slur_stop { let mark = self.embedded(") "); self.append_to_context(mark)?; }
+            if marks.slur_stop {
+                let mark = self.embedded(") ");
+                self.append_to_context(mark)?;
+            }
             return Ok(());
         }
         match element {
@@ -1132,21 +1365,36 @@ impl<'a> Converter<'a> {
                 if let Some(bar) = self.close_measure() {
                     self.append_to_context(bar)?;
                 }
-                if let Some(times) = self.repeat_starts.get(&(measure.as_ref() as *const Stream as usize)) {
+                if let Some(times) = self
+                    .repeat_starts
+                    .get(&(measure.as_ref() as *const Stream as usize))
+                {
                     let mark = self.embedded(format!("\\repeat volta {times} {{ "));
                     self.append_to_context(mark)?;
                 }
                 if let Some(pad) = self.padding(measure)? {
                     self.append_to_context(pad)?;
                 }
-                self.measure_clefs = measure.events().iter().filter_map(|event| match event.element() {
-                    StreamElement::Clef(clef) => clef.lowest_line().map(|line| (event.offset(), line as i32)),
-                    _ => None,
-                }).collect();
-                self.measure_dynamics = measure.events().iter().filter_map(|event| match event.element() {
-                    StreamElement::Dynamic(dynamic) => Some((event.offset(), dynamic.value().to_string())),
-                    _ => None,
-                }).collect();
+                self.measure_clefs = measure
+                    .events()
+                    .iter()
+                    .filter_map(|event| match event.element() {
+                        StreamElement::Clef(clef) => {
+                            clef.lowest_line().map(|line| (event.offset(), line))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.measure_dynamics = measure
+                    .events()
+                    .iter()
+                    .filter_map(|event| match event.element() {
+                        StreamElement::Dynamic(dynamic) => {
+                            Some((event.offset(), dynamic.value().to_string()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 self.measure_dynamics.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let begin = self.embedded("<< { ");
                 self.append_to_context(begin)?;
@@ -1157,12 +1405,24 @@ impl<'a> Converter<'a> {
                 self.append_to_context(next)?;
                 let mut at = 0.0;
                 for event in measure.events() {
-                    if !measure_metadata(event.element()) && !matches!(event.element(), StreamElement::Dynamic(_) | StreamElement::PedalObject(_)) { continue; }
+                    if !measure_metadata(event.element())
+                        && !matches!(
+                            event.element(),
+                            StreamElement::Dynamic(_)
+                                | StreamElement::PedalObject(_)
+                                | StreamElement::PedalBoundary(_)
+                        )
+                    {
+                        continue;
+                    }
                     let gap = event.offset() - at;
                     if gap > 1e-9 {
-                        use crate::common::numbertools::{op_frac, OffsetQL};
+                        use crate::common::numbertools::{OffsetQL, op_frac};
                         let (n, d) = match op_frac(gap)? {
-                            OffsetQL::Fraction { numerator, denominator } => (numerator, denominator * 4),
+                            OffsetQL::Fraction {
+                                numerator,
+                                denominator,
+                            } => (numerator, denominator * 4),
                             OffsetQL::Float(value) => ((value * 65536.0).round() as i64, 262144),
                         };
                         let skip = self.embedded(format!("s1*{n}/{d} "));
@@ -1173,18 +1433,27 @@ impl<'a> Converter<'a> {
                 }
                 let end = self.embedded("} >> ");
                 self.append_to_context(end)?;
-                if let Some((_, line)) = self.measure_clefs.last() { self.staff_lowest_line = *line; }
+                if let Some((_, line)) = self.measure_clefs.last() {
+                    self.staff_lowest_line = *line;
+                }
                 self.current_measure = Some(measure);
             }
             StreamElement::Stream(inner) => {
-                let style = (inner.kind() == StreamKind::Voice).then_some("\\oneVoice \\revert Rest.staff-position");
+                let style = (inner.kind() == StreamKind::Voice)
+                    .then_some("\\oneVoice \\revert Rest.staff-position");
                 let prefix = self.prefix_from_stream(inner, None, None, false, style)?;
                 self.append_to_context(prefix)?;
             }
             other => self.append_owned(other.clone())?,
         }
-        if marks.slur_start { let mark = self.embedded("( "); self.append_to_context(mark)?; }
-        if marks.slur_stop { let mark = self.embedded(") "); self.append_to_context(mark)?; }
+        if marks.slur_start {
+            let mark = self.embedded("( ");
+            self.append_to_context(mark)?;
+        }
+        if marks.slur_stop {
+            let mark = self.embedded(") ");
+            self.append_to_context(mark)?;
+        }
         Ok(())
     }
 
@@ -1228,12 +1497,10 @@ impl<'a> Converter<'a> {
                     self.append_to_context(scheme)?;
                 }
             }
-            StreamElement::PedalObject(mark) => {
-                use crate::spanner::PedalObjectKind;
-                let value = match mark.kind() {
-                    PedalObjectKind::Start => "<>\\sustainOn ",
-                    PedalObjectKind::Stop => "<>\\sustainOff ",
-                    PedalObjectKind::Bounce | PedalObjectKind::GapStart | PedalObjectKind::GapEnd => "",
+            StreamElement::PedalBoundary(mark) => {
+                let value = match mark {
+                    crate::stream::PedalBoundary::Start => "<>\\sustainOn ",
+                    crate::stream::PedalBoundary::Stop => "<>\\sustainOff ",
                 };
                 let scheme = self.embedded(value);
                 self.append_to_context(scheme)?;
@@ -1371,7 +1638,13 @@ impl<'a> Converter<'a> {
             }
         }
         let mut post = post_events(note.tie().map(|tie| tie.tie_type()), note.expressions());
-        if note.articulations().iter().any(|mark| mark.is_a("Staccato")) { post.push("\\staccato".to_string()); }
+        if note
+            .articulations()
+            .iter()
+            .any(|mark| mark.is_a("Staccato"))
+        {
+            post.push("\\staccato".to_string());
+        }
         self.push_simple(parts, post)?;
         self.tuplet_stop(duration);
         Ok(())
@@ -1416,7 +1689,10 @@ impl<'a> Converter<'a> {
         for note in chord.notes() {
             let mut parts = vec![Item::Node(self.pitch_node(note.pitch())?)];
             parts.extend(accidental_marks(note.pitch()));
-            if note.tie().is_some_and(|tie| tie.tie_type() != TieType::Stop) {
+            if note
+                .tie()
+                .is_some_and(|tie| tie.tie_type() != TieType::Stop)
+            {
                 parts.push(Item::Text("~".to_string()));
             }
             elements.push(self.tree.add(Kind::ChordBodyElement { parts }));
@@ -1432,7 +1708,13 @@ impl<'a> Converter<'a> {
             }
         }
         post.extend(post_events(None, chord.expressions()));
-        if chord.articulations().iter().any(|mark| mark.is_a("Staccato")) { post.push("\\staccato".to_string()); }
+        if chord
+            .articulations()
+            .iter()
+            .any(|mark| mark.is_a("Staccato"))
+        {
+            post.push("\\staccato".to_string());
+        }
         let note_chord = self.tree.add(Kind::NoteChordElement {
             body,
             duration: length,
@@ -1468,7 +1750,9 @@ impl<'a> Converter<'a> {
     fn close_measure(&mut self) -> Option<usize> {
         let measure = self.current_measure.take()?;
         let mut bar = match measure.right_barline() {
-            Some(barline) if barline.repeat_direction() == Some(RepeatDirection::End) => "} ".to_string(),
+            Some(barline) if barline.repeat_direction() == Some(RepeatDirection::End) => {
+                "} ".to_string()
+            }
             None => format!("\\bar {}", quote("|")),
             Some(barline) => format!("\\bar {}", quote(barline_sign(barline.bar_type()))),
         };
@@ -1809,7 +2093,11 @@ pub fn to_lilypond(stream: &Stream, options: &LilyOptions) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error when a duration or musical structure cannot be written.
-pub fn to_lilypond_with_layout(stream: &Stream, options: &LilyOptions, ignore_page_layout: bool) -> Result<String> {
+pub fn to_lilypond_with_layout(
+    stream: &Stream,
+    options: &LilyOptions,
+    ignore_page_layout: bool,
+) -> Result<String> {
     let wrapped;
     let score = if stream.kind() == StreamKind::Score {
         stream
@@ -1956,7 +2244,10 @@ mod tests {
         let xml = include_str!("musicxml/fixtures/expressions.musicxml");
         let score = crate::musicxml::from_musicxml(xml).unwrap();
         let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
-        let at = |fragment: &str| text.find(fragment).unwrap_or_else(|| panic!("missing {fragment}: {text}"));
+        let at = |fragment: &str| {
+            text.find(fragment)
+                .unwrap_or_else(|| panic!("missing {fragment}: {text}"))
+        };
         assert!(at("\\repeat volta 2") < at("g' 4"));
         assert!(text.contains("\\sustainOn"));
         assert!(at("g' 4") < at("\\staccato"));
@@ -1965,5 +2256,16 @@ mod tests {
         assert!(at("a' 4") < at(") "));
         assert!(text.contains("\\sustainOff"));
         assert!(text.contains("<>\\p"));
+    }
+
+    #[cfg(feature = "musicxml")]
+    #[test]
+    fn lyrics_follow_the_voice_without_a_fabricated_staff_id() {
+        let xml = include_str!("musicxml/fixtures/expressions.musicxml");
+        let score = crate::musicxml::from_musicxml(xml).unwrap();
+        let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
+        assert!(text.contains("\\addlyrics"));
+        assert!(!text.contains("alignBelowContext"), "{text}");
+        assert!(text.contains("\\set ignoreMelismata = ##t"), "{text}");
     }
 }

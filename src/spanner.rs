@@ -251,10 +251,6 @@ pub struct Glissando {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PedalObjectKind {
-    /// A sustain pedal depressed at this position.
-    Start,
-    /// A sustain pedal released at this position.
-    Stop,
     /// The pedal let up and put down again at once: music21's
     /// `PedalBounce`.
     Bounce,
@@ -269,8 +265,6 @@ impl PedalObjectKind {
     /// music21's class name for it.
     pub fn class_name(self) -> &'static str {
         match self {
-            Self::Start => "PedalStart",
-            Self::Stop => "PedalStop",
             Self::Bounce => "PedalBounce",
             Self::GapStart => "PedalGapStart",
             Self::GapEnd => "PedalGapEnd",
@@ -279,7 +273,7 @@ impl PedalObjectKind {
 
     /// Reads music21's class name for one.
     pub fn from_class_name(name: &str) -> Option<Self> {
-        [Self::Start, Self::Stop, Self::Bounce, Self::GapStart, Self::GapEnd]
+        [Self::Bounce, Self::GapStart, Self::GapEnd]
             .into_iter()
             .find(|kind| kind.class_name() == name)
     }

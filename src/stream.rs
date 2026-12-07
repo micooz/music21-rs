@@ -197,6 +197,8 @@ pub enum StreamElement {
     /// A bounce or a gap in the line of a held pedal, joined by the pedal
     /// mark it belongs to.
     PedalObject(PedalObject),
+    /// A sustain-pedal boundary at its exact position in the score.
+    PedalBoundary(PedalBoundary),
     /// A letter or number marking a place to rehearse from.
     RehearsalMark(RehearsalMark),
     /// A change of tempo written as one note value becoming another. Boxed:
@@ -220,6 +222,16 @@ pub enum StreamElement {
     SpineComment(crate::humdrum::SpineComment),
     /// Where a braille segment divides; nothing is written for it.
     BrailleSegmentDivision(crate::braille::SegmentDivision),
+}
+
+/// A sustain pedal pressed or released at a particular position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PedalBoundary {
+    /// Press the sustain pedal.
+    Start,
+    /// Release the sustain pedal.
+    Stop,
 }
 
 impl StreamElement {
@@ -250,6 +262,7 @@ impl StreamElement {
             | Self::Dynamic(_)
             | Self::Barline(_)
             | Self::PedalObject(_)
+            | Self::PedalBoundary(_)
             | Self::RehearsalMark(_)
             | Self::MetricModulation(_)
             | Self::Break(_)
@@ -283,6 +296,7 @@ impl StreamElement {
             | Self::Dynamic(_)
             | Self::Barline(_)
             | Self::PedalObject(_)
+            | Self::PedalBoundary(_)
             | Self::RehearsalMark(_)
             | Self::MetricModulation(_)
             | Self::Break(_)
@@ -323,6 +337,7 @@ impl StreamElement {
             | Self::ChordSymbol(_)
             | Self::Barline(_)
             | Self::PedalObject(_)
+            | Self::PedalBoundary(_)
             | Self::RehearsalMark(_)
             | Self::MetricModulation(_)
             | Self::Break(_)
@@ -409,6 +424,7 @@ impl StreamElement {
             Self::ChordSymbol(symbol) => Ok(Self::ChordSymbol(symbol.transpose(interval)?)),
             Self::Barline(barline) => Ok(Self::Barline(barline.clone())),
             Self::PedalObject(object) => Ok(Self::PedalObject(object.clone())),
+            Self::PedalBoundary(boundary) => Ok(Self::PedalBoundary(*boundary)),
             Self::RehearsalMark(mark) => Ok(Self::RehearsalMark(mark.clone())),
             Self::MetricModulation(modulation) => Ok(Self::MetricModulation(modulation.clone())),
             Self::Break(kind) => Ok(Self::Break(*kind)),

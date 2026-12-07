@@ -45,7 +45,9 @@ use crate::spanner::{
     Glissando, LineEnd, LineEnds, MultiRest, OctaveShift, Pedal, PedalForm, PedalObject,
     PedalObjectKind, PedalType, SlideType, Spanner, SpannerKind,
 };
-use crate::stream::{BarTogether, StaffGroup, Stream, StreamElement, StreamEvent, StreamKind};
+use crate::stream::{
+    BarTogether, PedalBoundary, StaffGroup, Stream, StreamElement, StreamEvent, StreamKind,
+};
 use crate::style::{StyleValue, TextStyle};
 use crate::tempo::{MetricModulation, MetronomeMark};
 use crate::text::TextBox;
@@ -1433,7 +1435,12 @@ impl<'a, 'x> PartParser<'a, 'x> {
                     duration.type_and_dots(),
                     Some((DurationType::Whole | DurationType::Breve, 0))
                 ) && duration.tuplets().is_empty();
-                if (marked_full && !(measure.hidden && duration.quarter_length() > 0.0 && duration.quarter_length() < bar_length)) || (!measure.hidden && duration.quarter_length() != bar_length && whole) {
+                if (marked_full
+                    && !(measure.hidden
+                        && duration.quarter_length() > 0.0
+                        && duration.quarter_length() < bar_length))
+                    || (!measure.hidden && duration.quarter_length() != bar_length && whole)
+                {
                     rest.set_duration(Duration::new(bar_length)?);
                     rest.set_full_measure(crate::rest::FullMeasure::Yes);
                 }
@@ -2967,20 +2974,30 @@ impl<'p, 'a, 'x> MeasureParser<'p, 'a, 'x> {
                 }
             }
             "wedge" | "bracket" | "dashes" | "octave-shift" | "pedal" => {
-                let sustain_stop = specific.tag == "pedal" && specific.get("type") == Some("stop")
-                    && self.part.importer.state.spanners.iter().find(|s| {
-                        s.kind == SpannerKind::PedalMark && !s.complete && s.id_local.as_deref() == specific.get("number")
-                    }).is_some_and(|s| s.pedal.pedal_type == Some(PedalType::Sustain));
+                let sustain_stop = specific.tag == "pedal"
+                    && specific.get("type") == Some("stop")
+                    && self
+                        .part
+                        .importer
+                        .state
+                        .spanners
+                        .iter()
+                        .find(|s| {
+                            s.kind == SpannerKind::PedalMark
+                                && !s.complete
+                                && s.id_local.as_deref() == specific.get("number")
+                        })
+                        .is_some_and(|s| s.pedal.pedal_type == Some(PedalType::Sustain));
                 // music21 warns and carries on when one cannot be read.
                 if let Ok(made) = self.direction_spanners(specific, staff, total) {
                     if specific.tag == "pedal" {
                         let kind = match specific.get("type") {
-                            Some("start") => Some(PedalObjectKind::Start),
-                            Some("stop") if sustain_stop => Some(PedalObjectKind::Stop),
+                            Some("start") => Some(PedalBoundary::Start),
+                            Some("stop") if sustain_stop => Some(PedalBoundary::Stop),
                             _ => None,
                         };
                         if let Some(kind) = kind {
-                            self.insert(total, staff, PedalObject::new(kind));
+                            self.insert(total, staff, StreamElement::PedalBoundary(kind));
                         }
                     }
                     for index in made {
@@ -5113,7 +5130,8 @@ mod tests {
                     StreamElement::PedalObject(object) => Some(object.kind()),
                     _ => None,
                 })
-                .all(|kind| matches!(kind, PedalObjectKind::Start | PedalObjectKind::Stop))
+                .next()
+                .is_none()
         );
         // The line resumes where the pedal mark stands, the start of the
         // part, a quarter before the note it goes down on.
@@ -5127,11 +5145,18 @@ mod tests {
     #[test]
     fn sustain_directions_keep_offsets_between_notes() {
         let score = from_musicxml(include_str!("fixtures/pedal-offset.musicxml")).unwrap();
-        let marks: Vec<_> = score.leaves().into_iter().filter_map(|(offset, element)| match element {
-            StreamElement::PedalObject(object) if matches!(object.kind(), PedalObjectKind::Start | PedalObjectKind::Stop) => Some((offset, object.kind())),
-            _ => None,
-        }).collect();
-        assert_eq!(marks, [(0.5, PedalObjectKind::Start), (1.5, PedalObjectKind::Stop)]);
+        let marks: Vec<_> = score
+            .leaves()
+            .into_iter()
+            .filter_map(|(offset, element)| match element {
+                StreamElement::PedalBoundary(kind) => Some((offset, *kind)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [(0.5, PedalBoundary::Start), (1.5, PedalBoundary::Stop)]
+        );
     }
 
     #[test]

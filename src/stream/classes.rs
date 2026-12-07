@@ -97,6 +97,7 @@ impl StreamElement {
                 }
             }
             StreamElement::PedalObject(_) => vec!["PedalObject"],
+            StreamElement::PedalBoundary(_) => vec!["PedalBoundary"],
             StreamElement::RehearsalMark(_) => vec!["RehearsalMark"],
             StreamElement::Break(_) => vec!["Break"],
             StreamElement::Layout(layout) => vec![layout.class_name(), "LayoutBase"],

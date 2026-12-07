@@ -117,6 +117,7 @@ pub fn midi_notes_from_stream(stream: &Stream) -> Result<Vec<MidiNote>> {
             | StreamElement::ChordSymbol(_)
             | StreamElement::Barline(_)
             | StreamElement::PedalObject(_)
+            | StreamElement::PedalBoundary(_)
             | StreamElement::RehearsalMark(_)
             | StreamElement::MetricModulation(_)
             | StreamElement::Break(_)
