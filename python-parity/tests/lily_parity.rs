@@ -4,8 +4,8 @@
 //! (which `musicxml_read_parity` holds to music21's reader). Each is written
 //! as LilyPond by both. The crate preserves notation and uses a different
 //! layout, so successful output is checked for a score and version rather
-//! than requiring identical text. Known overlapping slurs are reported as
-//! unsupported; unexpected refusals fail. music21 asks the LilyPond it finds installed for the
+//! than requiring identical text. Refusals are compared. music21 asks the
+//! LilyPond it finds installed for the
 //! version it writes; here it is told 2.24, the crate's default.
 //! `LILY_PARITY_SCORES`, a `;`-separated list of corpus names, runs those
 //! instead of the writer test's scores, which is how the corpus is swept.
@@ -18,17 +18,6 @@ use utils::{init_py, prepare};
 
 use crate::musicxml_common;
 use musicxml_common::SCORES;
-
-const OVERLAPPING_SLURS: &[&str] = &[
-    "haydn/opus74no1/movement3",
-    "beethoven/opus18no4",
-    "cpebach/h186.mxl",
-    "handel/rinaldo/Lascia_chio_pianga",
-    "liliuokalani/aloha_oe",
-    "weber/concertino_clarinet",
-    "beethoven/opus59no3/movement1.mxl",
-    "beethoven/opus59no3/movement3.mxl",
-];
 
 const MUSIC21: &str = r#"
 import zipfile
@@ -170,13 +159,7 @@ fn the_crate_writes_scores_as_lilypond_as_music21_does() {
                     }
                 }
                 Err(error) => {
-                    let known_overlap = OVERLAPPING_SLURS.contains(&name.as_str())
-                        && error
-                            .to_string()
-                            .contains("overlapping slurs on one note are not supported");
-                    if known_overlap {
-                        println!("{name}: overlapping slurs are not supported");
-                    } else if their_error.is_empty() {
+                    if their_error.is_empty() {
                         failures.push(format!(
                             "{name}: the crate refused ({error}) but music21 wrote it"
                         ));

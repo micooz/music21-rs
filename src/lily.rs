@@ -499,14 +499,15 @@ struct Converter<'a> {
     staff_lowest_line: i32,
     measure_clefs: Vec<(FloatType, i32)>,
     marks: HashMap<usize, SpanMarks>,
+    next_slur_id: usize,
     repeat_starts: HashMap<usize, u32>,
     measure_dynamics: Vec<(FloatType, String)>,
 }
 
 #[derive(Clone, Default)]
 struct SpanMarks {
-    slur_start: bool,
-    slur_stop: bool,
+    slur_starts: Vec<usize>,
+    slur_stops: Vec<usize>,
     pedal_bounce: bool,
 }
 
@@ -604,20 +605,10 @@ impl<'a> Converter<'a> {
             };
             let first = first.1 as *const StreamElement as usize;
             let last = last.1 as *const StreamElement as usize;
-            let first_marks = self.marks.entry(first).or_default();
-            if first_marks.slur_start {
-                return Err(lily_error(
-                    "overlapping slurs on one note are not supported",
-                ));
-            }
-            first_marks.slur_start = true;
-            let last_marks = self.marks.entry(last).or_default();
-            if last_marks.slur_stop {
-                return Err(lily_error(
-                    "overlapping slurs on one note are not supported",
-                ));
-            }
-            last_marks.slur_stop = true;
+            self.next_slur_id += 1;
+            let id = self.next_slur_id;
+            self.marks.entry(first).or_default().slur_starts.push(id);
+            self.marks.entry(last).or_default().slur_stops.push(id);
         }
         for event in stream.events() {
             if let StreamElement::Stream(inner) = event.element() {
@@ -691,6 +682,7 @@ impl<'a> Converter<'a> {
             staff_lowest_line: 31,
             measure_clefs: Vec::new(),
             marks: HashMap::new(),
+            next_slur_id: 0,
             repeat_starts: HashMap::new(),
             measure_dynamics: Vec::new(),
         }
@@ -1331,6 +1323,35 @@ impl<'a> Converter<'a> {
             let mark = self.embedded("<>\\sustainOff <>\\sustainOn ");
             self.append_to_context(mark)?;
         }
+        if let StreamElement::Note(note) = element
+            && let Some(grace) = note.duration().and_then(Duration::grace)
+        {
+            let duration = note.duration().unwrap();
+            let (kind, dots) = duration
+                .type_and_dots()
+                .unwrap_or((crate::duration::DurationType::Eighth, 0));
+            let mut written = note.clone();
+            written.set_duration(Duration::from_type_with_dots(kind, dots));
+            written.set_beams(crate::notation::Beams::default());
+            let open = self.embedded(if grace.slash() {
+                "\\acciaccatura { "
+            } else {
+                "\\grace { "
+            });
+            self.append_to_context(open)?;
+            self.append_note(&written)?;
+            for id in &marks.slur_stops {
+                let mark = self.embedded(format!("\\={id}) "));
+                self.append_to_context(mark)?;
+            }
+            for id in &marks.slur_starts {
+                let mark = self.embedded(format!("\\={id}( "));
+                self.append_to_context(mark)?;
+            }
+            let close = self.embedded("} ");
+            self.append_to_context(close)?;
+            return Ok(());
+        }
         if !matches!(element, StreamElement::Stream(_))
             && let Some(duration) = element.duration()
             && duration.is_complex()
@@ -1349,13 +1370,15 @@ impl<'a> Converter<'a> {
                     self.append_to_context(command)?;
                 }
                 self.append_owned(piece)?;
-                if index == 0 && marks.slur_start {
-                    let mark = self.embedded("( ");
-                    self.append_to_context(mark)?;
+                if index == 0 {
+                    for id in &marks.slur_starts {
+                        let mark = self.embedded(format!("\\={id}( "));
+                        self.append_to_context(mark)?;
+                    }
                 }
             }
-            if marks.slur_stop {
-                let mark = self.embedded(") ");
+            for id in &marks.slur_stops {
+                let mark = self.embedded(format!("\\={id}) "));
                 self.append_to_context(mark)?;
             }
             return Ok(());
@@ -1446,12 +1469,12 @@ impl<'a> Converter<'a> {
             }
             other => self.append_owned(other.clone())?,
         }
-        if marks.slur_start {
-            let mark = self.embedded("( ");
+        for id in &marks.slur_stops {
+            let mark = self.embedded(format!("\\={id}) "));
             self.append_to_context(mark)?;
         }
-        if marks.slur_stop {
-            let mark = self.embedded(") ");
+        for id in &marks.slur_starts {
+            let mark = self.embedded(format!("\\={id}( "));
             self.append_to_context(mark)?;
         }
         Ok(())
@@ -2267,5 +2290,37 @@ mod tests {
         assert!(text.contains("\\addlyrics"));
         assert!(!text.contains("alignBelowContext"), "{text}");
         assert!(text.contains("\\set ignoreMelismata = ##t"), "{text}");
+    }
+
+    #[cfg(feature = "musicxml")]
+    #[test]
+    fn overlapping_musicxml_slurs_keep_distinct_start_and_end_ids() {
+        let score = crate::musicxml::from_musicxml_for_lilypond(include_str!(
+            "musicxml/fixtures/overlapping-slurs.musicxml"
+        ))
+        .unwrap();
+        let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
+        for id in 1..=4 {
+            assert_eq!(text.matches(&format!("\\={id}(")).count(), 1, "{text}");
+            assert_eq!(text.matches(&format!("\\={id})")).count(), 1, "{text}");
+        }
+    }
+
+    #[cfg(feature = "musicxml")]
+    #[test]
+    fn slur_from_grace_note_attaches_inside_grace_music() {
+        let xml = r#"<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+        <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+        <note><grace slash="no"/><pitch><step>G</step><octave>4</octave></pitch><voice>1</voice><type>16th</type><notations><slur type="start" number="1"/></notations></note>
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><slur type="stop" number="1"/></notations></note>
+        </measure></part></score-partwise>"#;
+        let score = crate::musicxml::from_musicxml_for_lilypond(xml).unwrap();
+        let text = to_lilypond(&score, &LilyOptions::default()).unwrap();
+        let grace = text.find("\\grace {").unwrap();
+        let start = text.find("\\=1(").unwrap();
+        let close = text[start..].find('}').unwrap() + start;
+        let stop = text.find("\\=1)").unwrap();
+        assert!(grace < start && start < close && close < stop, "{text}");
+        assert!(text[grace..start].contains("g' 16"), "{text}");
     }
 }
